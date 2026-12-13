@@ -1,6 +1,6 @@
 /**
- * Glue between the time-log bot (Code.js) and the Life OS modules.
- * Code.js calls lifeCommand() from onText and onSleepTap() from onTap;
+ * Glue between the Life OS bot core (core.js) and the modules.
+ * core.js calls lifeCommand() from onText and onSleepTap() from onTap;
  * askSleep() runs from runSchedule().
  */
 
@@ -30,8 +30,8 @@ function logByType(type, text) {
   }
 }
 
-// Run once from the Apps Script editor after `clasp push`.
-// Authorizes Sheets, creates the spreadsheet and tabs, writes default settings,
+// Called by setup() in core.js. Reuses SHEET_ID if set (e.g. copied from an older project).
+// Creates the spreadsheet and tabs if needed, writes default settings,
 // and creates API_SECRET if missing (read it in Project Settings → Script properties).
 function setupLifeOS() {
   Object.keys(SCHEMA).forEach(tab);

@@ -1,13 +1,15 @@
 #!/usr/bin/env node
 /**
- * Simulator for the Apps Script backend. Runs the real backend file inside a fake
- * Apps Script world (Calendar, Telegram, Script Properties, clock) and checks behaviour.
+ * Simulator for both Apps Script projects. Runs the real code inside a fake Apps Script
+ * world (Calendar, Sheets, Telegram, Script Properties, clock) and checks behaviour.
  *
- *   TZ=Asia/Kolkata node sim/sim.js              (all files in backend/)
- *   TZ=Asia/Kolkata node sim/sim.js some/Code.js (that file in place of backend/Code.js)
+ *   TZ=Asia/Kolkata node sim/sim.js                      both projects
+ *   TZ=Asia/Kolkata node sim/sim.js timelog              Time Log calendar bot only
+ *   TZ=Asia/Kolkata node sim/sim.js backend              Life OS only
+ *   TZ=Asia/Kolkata node sim/sim.js timelog x/Code.js    x/Code.js in place of timelog/Code.js
  *
- * Like Apps Script, every backend .js file shares one global scope. No network, no Google
- * account. Each scenario starts from a clean world.
+ * Like Apps Script, all .js files of one project share one global scope; the two projects
+ * never share anything. No network, no Google account. Each scenario starts clean.
  */
 'use strict';
 const fs = require('fs');
@@ -21,17 +23,23 @@ if (new RealDate(2026, 0, 1).getTimezoneOffset() !== -330) {
   process.exit(2);
 }
 
-const BACKEND = path.join(__dirname, '..', 'backend');
-const arg = process.argv[2];
-const override = arg && fs.statSync(arg).isFile() ? path.resolve(arg) : null;
-const dir = arg && !override ? path.resolve(arg) : BACKEND;
-// Code.js first, the rest alphabetically. New files must not use other files at load time,
-// so the order should not matter; LOAD_ORDER=reverse checks that.
-let names = fs.readdirSync(dir).filter(f => f.endsWith('.js')).sort((a, b) =>
-  (a === 'Code.js' ? -1 : b === 'Code.js' ? 1 : a < b ? -1 : 1));
-if (process.env.LOAD_ORDER === 'reverse') names = names.reverse();
-const SOURCES = names.map(n => ({ name: n,
-  code: fs.readFileSync(override && n === path.basename(override) ? override : path.join(dir, n), 'utf8') }));
+const ROOT = path.join(__dirname, '..');
+const PROJECTS = ['timelog', 'backend'];
+const args = process.argv.slice(2);
+const override = args.filter(a => /\.js$/.test(a)).map(a => path.resolve(a))[0] || null;
+const picked = args.filter(a => PROJECTS.indexOf(a) >= 0);
+const RUN = picked.length ? picked : PROJECTS;
+
+// Files load alphabetically. Files must not use each other at load time, so the order
+// should not matter; LOAD_ORDER=reverse checks that.
+function loadSources(project) {
+  const dir = path.join(ROOT, project);
+  let names = fs.readdirSync(dir).filter(f => f.endsWith('.js')).sort((a, b) => (a < b ? -1 : 1));
+  if (process.env.LOAD_ORDER === 'reverse') names = names.reverse();
+  return names.map(n => ({ name: n,
+    code: fs.readFileSync(override && n === path.basename(override) ? override : path.join(dir, n), 'utf8') }));
+}
+let SOURCES = [];
 const CHAT = '111';
 
 // ---------- the fake world ----------
@@ -159,10 +167,13 @@ function makeWorld(nowStr, props) {
     Utilities: { formatDate, getUuid: () => 'aaaaaaaa-bbbb-cccc-dddd-' + String(++uuid).padStart(12, '0') },
     Session: { getScriptTimeZone: () => 'Asia/Kolkata' },
     LockService: { getScriptLock: () => ({ tryLock: () => true, releaseLock() {} }) },
-    ScriptApp: { getProjectTriggers: () => [], deleteTrigger() {},
-      newTrigger: () => ({ timeBased: () => ({ everyMinutes: () => ({ create() {} }) }) }) },
+    ScriptApp: {
+      getProjectTriggers: () => w.triggers.map(t => ({ getHandlerFunction: () => t.fn, _t: t })),
+      deleteTrigger: x => { w.triggers = w.triggers.filter(t => t !== x._t); },
+      newTrigger: fn => ({ timeBased: () => ({ everyMinutes: n => ({ create: () => { w.triggers.push({ fn: fn, every: n }); } }) }) }),
+    },
   };
-  w.errors = [];
+  w.errors = []; w.triggers = [];
   vm.createContext(ctx);
   SOURCES.forEach(s => vm.runInContext(s.code, ctx, { filename: s.name }));
 
@@ -189,20 +200,19 @@ function makeWorld(nowStr, props) {
   return w;
 }
 
-// A world where setupLifeOS() has run (Sheets authorized, API_SECRET set).
+// A Life OS world where setupLifeOS() has run (Sheets authorized, API_SECRET set).
 function lifeWorld(nowStr, props) {
-  const w = makeWorld(nowStr, Object.assign({ ASKED_HOUR: nowStr.slice(0, 13), SLEEP_ASK_DAY: nowStr.slice(0, 10) }, props || {}));
+  const w = makeWorld(nowStr, Object.assign({ SLEEP_ASK_DAY: nowStr.slice(0, 10) }, props || {}));
   w.ctx.setupLifeOS();
   return w;
 }
 
 // ---------- tiny test runner ----------
 
-const results = [];
-function scenario(name, fn) {
-  try { fn(); results.push([true, name]); }
-  catch (e) { results.push([false, name, e.message]); }
-}
+const groups = { timelog: [], backend: [] };
+let group = 'timelog';
+const project = p => { group = p; };            // following scenarios belong to project p
+function scenario(name, fn) { groups[group].push([name, fn]); }
 function ok(cond, msg) { if (!cond) throw new Error(msg); }
 function eq(a, b, msg) { if (a !== b) throw new Error(msg + ': expected ' + JSON.stringify(b) + ', got ' + JSON.stringify(a)); }
 const hm = ms => { const d = new RealDate(ms); return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); };
@@ -424,7 +434,56 @@ scenario('a Calendar error during a tap is reported, not swallowed', () => {
   ok(!w.props.LAST_END, 'LAST_END moved although nothing was saved');
 });
 
-// ---------- Life OS (Phase 1) ----------
+scenario('the calendar bot has no Life OS code: /lift is not a command here', () => {
+  const w = makeWorld('2026-12-10 16:00', { ASKED_HOUR: '2026-12-10 16' });
+  ok(w.run('typeof lifeCommand') === 'undefined' && w.run('typeof askSleep') === 'undefined', 'Life OS code loaded');
+  ok(!/lift/.test(w.say('/help')), '/help mentions /lift');
+  ok(/No block is waiting/.test(w.say('/lift bench 60x8x3')), '/lift handled');
+});
+
+// ---------- Life OS (separate project, separate Telegram bot) ----------
+project('backend');
+
+scenario('setup(): needs BOT_TOKEN, then a message; then saves chat, Sheet, secret, one 5-min trigger', () => {
+  const w = makeWorld('2026-12-10 09:00', { BOT_TOKEN: '', CHAT_ID: '' });
+  delete w.props.BOT_TOKEN; delete w.props.CHAT_ID;
+  w.ctx.setup();
+  ok(/Add BOT_TOKEN/.test(w.logs.join('\n')), 'no BOT_TOKEN hint');
+  w.props.BOT_TOKEN = 'x';
+  w.ctx.setup();
+  ok(/No message found/.test(w.logs.join('\n')), 'no "message the bot" hint');
+  eq(w.triggers.length, 0, 'trigger installed before chat known');
+  w.text('hi');
+  w.ctx.setup();
+  eq(w.props.CHAT_ID, CHAT, 'CHAT_ID');
+  ok(w.props.SHEET_ID && /^[0-9a-f]{64}$/.test(w.props.API_SECRET), 'Sheet or secret missing');
+  eq(JSON.stringify(w.triggers), JSON.stringify([{ fn: 'poll', every: 5 }]), 'triggers');
+  ok(has(w.sent.filter(c => c.method === 'sendMessage').map(c => c.body.text), /Life OS bot is set up/), 'no test message');
+  ok(w.sent.some(c => c.method === 'deleteWebhook'), 'webhook not removed');
+});
+
+scenario('setup() reuses a SHEET_ID copied from the old project', () => {
+  const w = makeWorld('2026-12-10 09:00', { SHEET_ID: 'ss1' });
+  w.ctx.setup();
+  eq(w.ssCreated, 0, 'created a new spreadsheet');
+});
+
+scenario('Life OS bot: /ping, /help, unknown text all get a reply; other chats are ignored', () => {
+  const w = lifeWorld('2026-12-10 16:00');
+  eq(w.say('/ping'), 'pong', '/ping');
+  ok(/\/lift bench 60x8x3/.test(w.say('/help')), '/help');
+  ok(/Not sure what that is/.test(w.say('hello')), 'unknown text');
+  w.textFrom(999, '/weight 70');
+  ok(!w.poll().some(c => c.method === 'sendMessage'), 'replied to a stranger');
+  eq(w.rows('Weight').length, 0, 'logged a stranger\'s message');
+});
+
+scenario('Life OS never touches the calendar', () => {
+  const w = lifeWorld('2026-12-10 07:30');
+  ['/sleep 23:40 6:50', '/lift bench 60x8x3', '/run 5 30', '/med 10', '/weight 70', '23:00 6:00'].forEach(w.say);
+  eq(w.events.length, 0, 'calendar events created');
+  ok(w.run('typeof cal') === 'undefined', 'calendar code loaded');
+});
 
 scenario('setupLifeOS: one spreadsheet, all tabs, default settings, API_SECRET never printed', () => {
   const w = makeWorld('2026-12-10 09:00');
@@ -452,13 +511,9 @@ scenario('/sleep 23:40 6:50 logs one row with text date/times; re-sending replac
   eq(rows.length, 1, 'rows after re-send'); eq(rows[0].bed, '00:30', 'new bed');
 });
 
-scenario('a bare "23:40 6:50" logs sleep, even right after a tap (not a rename)', () => {
+scenario('a bare "23:40 6:50" logs sleep', () => {
   const w = lifeWorld('2026-12-10 07:05');
-  w.tap('L|R|' + at('2026-12-10 06:00') / 60000 + '|' + at('2026-12-10 07:00') / 60000);
-  w.poll();
-  const r = w.say('23:40 6:50');
-  ok(/😴 Sleep/.test(r), 'reply: ' + r);
-  eq(w.live()[0].title, 'Recovery', 'block was renamed');
+  ok(/😴 Sleep/.test(w.say('23:40 6:50')), 'no sleep reply');
   eq(w.rows('Sleep').length, 1, 'sleep rows');
 });
 
@@ -472,7 +527,7 @@ scenario('sleep: wake time later than now means last night; nonsense hours refus
 });
 
 scenario('morning sleep ask: once a day from 05:00, "same as last" button, skipped if logged or not set up', () => {
-  const none = makeWorld('2026-12-10 05:01', { ASKED_HOUR: '2026-12-10 05', SLEEP_LAST: '23:40|06:50' });
+  const none = makeWorld('2026-12-10 05:01', { SLEEP_LAST: '23:40|06:50' });
   ok(!none.poll().some(c => c.method === 'sendMessage'), 'asked before setupLifeOS');
   const w = lifeWorld('2026-12-10 05:01', { SLEEP_ASK_DAY: '', SLEEP_LAST: '23:40|06:50' });
   const ask = w.poll().find(c => c.method === 'sendMessage' && /Bed → wake/.test(c.body.text));
@@ -578,17 +633,17 @@ scenario('API: log through the same parsers as the bot; snapshot returns recent 
   eq(w.api({ secret: S, action: 'snapshot' }).data.workout.length, 1, '30-day default');
 });
 
-scenario('/help lists the Life OS commands', () => {
-  const w = makeWorld('2026-12-10 16:00', { ASKED_HOUR: '2026-12-10 16' });
-  ok(/\/lift bench 60x8x3/.test(w.say('/help')), 'help missing /lift');
-});
+// ---------- run and report ----------
 
-// ---------- report ----------
-
-let fail = 0;
-results.forEach(([pass, name, why]) => {
-  console.log((pass ? '  ✓ ' : '  ✗ ') + name + (pass ? '' : '\n      ' + why));
-  if (!pass) fail++;
+let fail = 0, total = 0;
+RUN.forEach(p => {
+  SOURCES = loadSources(p);
+  console.log('\n' + p + '/  (' + SOURCES.map(s => s.name).join(', ') + ')');
+  groups[p].forEach(([name, fn]) => {
+    total++;
+    try { fn(); console.log('  ✓ ' + name); }
+    catch (e) { fail++; console.log('  ✗ ' + name + '\n      ' + e.message); }
+  });
 });
-console.log('\n' + (results.length - fail) + '/' + results.length + ' scenarios passed');
+console.log('\n' + (total - fail) + '/' + total + ' scenarios passed');
 process.exit(fail ? 1 : 0);

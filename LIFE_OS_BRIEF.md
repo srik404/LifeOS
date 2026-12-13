@@ -9,7 +9,9 @@ It tracks sleep, nutrition, workouts, meditation, study and career, turns them i
 
 Two ways in, same data:
 - **Website** (main experience): 3D interactive, noir/tactical "agent's war room" feel.
-- **Telegram bot** (quick logging on the go): the owner's existing time-log bot, extended.
+- **Telegram bot** (quick logging on the go): a **separate Life OS bot**, not the time-log bot.
+
+**Two separate systems (decided 2026-12-13).** The Time Log calendar bot has its own purpose and stays exactly as it is, in its own Apps Script project with its own Telegram bot. Life OS is a second Apps Script project with a second Telegram bot. Life OS may **read** the Time Log calendar (same Google account) for productivity data, but never writes to it, and never changes the calendar bot's code.
 
 Single user only. No sign-up, no multi-tenant design.
 
@@ -17,10 +19,10 @@ Single user only. No sign-up, no multi-tenant design.
 | Layer | Choice |
 |---|---|
 | Frontend | Static site on **GitHub Pages**, built with **Vite + React + React Three Fiber + drei + postprocessing** |
-| Backend / API | **Google Apps Script web app** (JSON API via `doGet` / `doPost`), same Apps Script project as the existing bot |
+| Backend / API | **Google Apps Script web app** (JSON API via `doGet` / `doPost`) in the **Life OS** Apps Script project (separate from the calendar bot) |
 | Database | **Google Sheets**, one tab per domain |
 | Productivity source | Existing **Time Log Google Calendar** with colour tiers (see §6) |
-| Bot | Existing **Telegram → Calendar bot** (polling, Apps Script) |
+| Bot | **Life OS Telegram bot** (own BotFather token, polling every 5 min, one trigger). The calendar bot is separate and untouched |
 | AI | **DeepSeek API** (OpenAI-compatible, `https://api.deepseek.com/chat/completions`, model `deepseek-chat`), called **only from Apps Script** via `UrlFetchApp` |
 | Deploy | `clasp` for Apps Script; GitHub Actions → Pages for frontend |
 
@@ -35,15 +37,17 @@ Single user only. No sign-up, no multi-tenant design.
 ```
 life-os/
   LIFE_OS_BRIEF.md
-  backend/            # clasp project (clasp clone the EXISTING script first)
-    Code.gs           # existing time-log bot — do not break
+  timelog/            # clasp project: the Time Log calendar bot (original, keep separate)
+    Code.gs
+  backend/            # clasp project: Life OS (its own script and Telegram bot)
+    core.gs           # Life OS bot: polling, routing, setup()
     api.gs            # doGet/doPost router
     sheets.gs         # schema + read/write helpers
     sleep.gs food.gs workout.gs meditation.gs study.gs career.gs
     stats.gs          # XP, levels, streaks
     review.gs         # weekly patterns
     deepseek.gs
-  sim/                # node simulator for backend logic (existing sim/sim.js pattern)
+  sim/                # node simulator for both projects (sim/sim.js [timelog|backend])
   frontend/           # Vite app
 ```
 
@@ -88,7 +92,7 @@ Personal **FoodTable** sheet (item, serving, kcal, protein) for the ~50 foods ac
 ### Quiz detail
 Weekly (Sunday), DeepSeek generates multiple-choice questions from that week's study notes plus a sample of older notes. Store questions in a Cards sheet. Missed questions come back more often (simple spaced repetition: box 1–5). If DeepSeek fails, fall back to stored cards.
 
-## 6. Existing bot — rules to keep
+## 6. Rules carried over from the calendar bot (apply to the Life OS bot; the calendar bot itself is not modified)
 Calendar colour tiers: F Flow (3 Grape) · S Shallow (1 Lavender) · X Fixed (10 Basil, 2 Sage) · T Time-pass (5 Banana) · D Drainer (6 Tangerine) · K Brain-killer (11 Tomato) · R Recovery (8 Graphite) · G Training (9 Blueberry) · plan = 7 Peacock or default colour.
 - Read tiers with `tierOf(ev)`, never from description alone. Colour is the data.
 - Triggers: `poll` only. New timed jobs go inside `runSchedule()` with a once-per-period property key. No new triggers.
@@ -115,7 +119,7 @@ Streaks per module with small XP multipliers. Daily "missions" (3 auto-picked fr
 Sent to Telegram and shown on web. Correlations such as: sleep hours vs next-day Flow hours, meal timing/size vs afternoon Drainer/Brain-killer blocks, meditation days vs Flow. Show the numbers plainly, no judgement. DeepSeek may write a short neutral summary from the computed numbers (never invent numbers).
 
 ## 9. Build order (each phase ends usable)
-0. **Setup:** `clasp clone` the existing script into `backend/`, create repo, run the sim to confirm current behaviour.
+0. **Setup:** `clasp clone` the calendar bot into `timelog/` (reference + read-only source of tier rules), create repo, sim.
 1. **Backend core:** Sheets schema, API router with secret, sleep/workout/run/meditation endpoints + bot commands.
 2. **Frontend shell:** unlock screen, Log page (works without 3D), data cache, deploy to Pages.
 3. **War Room 3D scene:** hologram, zones, HUD panels, mobile performance tiers.
