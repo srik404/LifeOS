@@ -3,9 +3,11 @@
  * Simulator for the Apps Script backend. Runs the real backend file inside a fake
  * Apps Script world (Calendar, Telegram, Script Properties, clock) and checks behaviour.
  *
- *   TZ=Asia/Kolkata node sim/sim.js backend/Code.js
+ *   TZ=Asia/Kolkata node sim/sim.js              (all files in backend/)
+ *   TZ=Asia/Kolkata node sim/sim.js some/Code.js (that file in place of backend/Code.js)
  *
- * No network, no Google account. Each scenario starts from a clean world.
+ * Like Apps Script, every backend .js file shares one global scope. No network, no Google
+ * account. Each scenario starts from a clean world.
  */
 'use strict';
 const fs = require('fs');
@@ -19,8 +21,17 @@ if (new RealDate(2026, 0, 1).getTimezoneOffset() !== -330) {
   process.exit(2);
 }
 
-const file = process.argv[2] || path.join(__dirname, '..', 'backend', 'Code.js');
-const SOURCE = fs.readFileSync(file, 'utf8');
+const BACKEND = path.join(__dirname, '..', 'backend');
+const arg = process.argv[2];
+const override = arg && fs.statSync(arg).isFile() ? path.resolve(arg) : null;
+const dir = arg && !override ? path.resolve(arg) : BACKEND;
+// Code.js first, the rest alphabetically. New files must not use other files at load time,
+// so the order should not matter; LOAD_ORDER=reverse checks that.
+let names = fs.readdirSync(dir).filter(f => f.endsWith('.js')).sort((a, b) =>
+  (a === 'Code.js' ? -1 : b === 'Code.js' ? 1 : a < b ? -1 : 1));
+if (process.env.LOAD_ORDER === 'reverse') names = names.reverse();
+const SOURCES = names.map(n => ({ name: n,
+  code: fs.readFileSync(override && n === path.basename(override) ? override : path.join(dir, n), 'utf8') }));
 const CHAT = '111';
 
 // ---------- the fake world ----------
@@ -87,21 +98,65 @@ function makeWorld(nowStr, props) {
     })[k]);
   }
 
+  // Sheets: like the real thing, a cell not formatted as text turns '2026-12-10' or '06:50' into a Date.
+  w.sheets = {};
+  function makeSheet(name) {
+    const rows = [], fmtCol = {};
+    const conv = (x, col) => {
+      if (fmtCol[col] === '@' || typeof x !== 'string') return x;
+      let m = x.match(/^(\d{4})-(\d\d)-(\d\d)$/);
+      if (m) return new FakeDate(+m[1], m[2] - 1, +m[3]);
+      m = x.match(/^(\d{1,2}):(\d\d)$/);
+      if (m) return new FakeDate(1899, 11, 30, +m[1], +m[2]);
+      return x;
+    };
+    const sh = {
+      getName: () => name, getMaxRows: () => 1000, setFrozenRows() {},
+      getRange: (r, c, nr, nc) => ({
+        setNumberFormat: f => { for (let i = 0; i < (nc || 1); i++) fmtCol[c + i] = f; },
+        setValues: v => v.forEach((row, i) => { rows[r - 1 + i] = rows[r - 1 + i] || []; row.forEach((x, j) => { rows[r - 1 + i][c - 1 + j] = x; }); }),
+        setValue: x => { rows[r - 1][c - 1] = conv(x, c); },
+      }),
+      appendRow: row => { rows.push(row.map((x, j) => conv(x, j + 1))); },
+      getDataRange: () => ({ getValues: () => {
+        const width = rows.reduce((a, r) => Math.max(a, r.length), 0);
+        return rows.map(r => Array.from({ length: width }, (_, j) => (r[j] === undefined ? '' : r[j])));
+      } }),
+      deleteRow: r => { rows.splice(r - 1, 1); },
+      _rows: rows,
+    };
+    return (w.sheets[name] = sh);
+  }
+  w.ssCreated = 0;
+  const spreadsheet = { getId: () => 'ss1', getUrl: () => 'https://sheets/ss1',
+    getSheetByName: n => w.sheets[n] || null, insertSheet: makeSheet };
+  const SpreadsheetApp = {
+    openById: id => { if (id !== 'ss1') throw new Error('not found'); return spreadsheet; },
+    create: () => { w.ssCreated++; return spreadsheet; },
+  };
+
   const store = {
     getProperty: k => (k in w.props ? w.props[k] : null),
     setProperty: (k, v) => { w.props[k] = String(v); },
     deleteProperty: k => { delete w.props[k]; },
   };
+  w.logs = [];
+  let uuid = 0;
   const ctx = {
-    Date: FakeDate, console: { log() {}, error: e => w.errors.push(String(e)) }, JSON, Math, Object,
-    Number, String, RegExp, Array,
+    Date: FakeDate, console: { log: s => w.logs.push(String(s)), error: e => w.errors.push(String(e)) },
+    JSON, Math, Object, Number, String, RegExp, Array,
     PropertiesService: { getScriptProperties: () => store },
+    SpreadsheetApp,
+    ContentService: {
+      MimeType: { JSON: 'json' },
+      createTextOutput: s => ({ setMimeType: () => ({ getContent: () => s }) }),
+    },
     CalendarApp: { getCalendarById: () => calendar, getCalendarsByName: () => [calendar], createCalendar: () => calendar },
     UrlFetchApp: { fetch: (url, o) => {
       const r = telegram(url.split('/').pop(), JSON.parse(o.payload));
       return { getContentText: () => JSON.stringify(r) };
     } },
-    Utilities: { formatDate },
+    Utilities: { formatDate, getUuid: () => 'aaaaaaaa-bbbb-cccc-dddd-' + String(++uuid).padStart(12, '0') },
     Session: { getScriptTimeZone: () => 'Asia/Kolkata' },
     LockService: { getScriptLock: () => ({ tryLock: () => true, releaseLock() {} }) },
     ScriptApp: { getProjectTriggers: () => [], deleteTrigger() {},
@@ -109,7 +164,7 @@ function makeWorld(nowStr, props) {
   };
   w.errors = [];
   vm.createContext(ctx);
-  vm.runInContext(SOURCE, ctx, { filename: path.basename(file) });
+  SOURCES.forEach(s => vm.runInContext(s.code, ctx, { filename: s.name }));
 
   // helpers for scenarios
   w.ctx = ctx;
@@ -128,6 +183,16 @@ function makeWorld(nowStr, props) {
     if (color !== undefined) ev.setColor(color);
     return ev._raw;
   };
+  w.rows = name => (w.sheets[name] ? w.run('strip(readRows(' + JSON.stringify(name) + '))') : []);
+  w.say = t => { w.text(t); return w.replies(w.poll()).join('\n'); };
+  w.api = body => JSON.parse(ctx.doPost({ postData: { contents: typeof body === 'string' ? body : JSON.stringify(body) } }).getContent());
+  return w;
+}
+
+// A world where setupLifeOS() has run (Sheets authorized, API_SECRET set).
+function lifeWorld(nowStr, props) {
+  const w = makeWorld(nowStr, Object.assign({ ASKED_HOUR: nowStr.slice(0, 13), SLEEP_ASK_DAY: nowStr.slice(0, 10) }, props || {}));
+  w.ctx.setupLifeOS();
   return w;
 }
 
@@ -357,6 +422,165 @@ scenario('a Calendar error during a tap is reported, not swallowed', () => {
   const r = w.replies(w.poll());
   ok(has(r, /Not saved: Error: quota/), 'reply: ' + r);
   ok(!w.props.LAST_END, 'LAST_END moved although nothing was saved');
+});
+
+// ---------- Life OS (Phase 1) ----------
+
+scenario('setupLifeOS: one spreadsheet, all tabs, default settings, API_SECRET never printed', () => {
+  const w = makeWorld('2026-12-10 09:00');
+  w.ctx.setupLifeOS();
+  w.ctx.setupLifeOS();                                  // running it twice changes nothing
+  eq(w.ssCreated, 1, 'spreadsheets created');
+  ['Sleep', 'Workout', 'Run', 'Meditation', 'Weight', 'Settings'].forEach(t => ok(w.sheets[t], 'missing tab ' + t));
+  const st = w.rows('Settings');
+  eq(st.length, 6, 'settings rows');
+  eq(st.find(r => r.key === 'codename').value, 'NIGHTJAR', 'codename');
+  ok(/^[0-9a-f]{64}$/.test(w.props.API_SECRET), 'API_SECRET: ' + w.props.API_SECRET);
+  ok(!w.logs.some(l => l.indexOf(w.props.API_SECRET) >= 0), 'secret printed in log');
+});
+
+scenario('/sleep 23:40 6:50 logs one row with text date/times; re-sending replaces it', () => {
+  const w = lifeWorld('2026-12-10 07:30');
+  const r = w.say('/sleep 23:40 6:50');
+  ok(/😴 Sleep 23:40 → 06:50 = 7\.2 h ✓\s+\(target 7–9 h\)/.test(r), 'reply: ' + r);
+  let rows = w.rows('Sleep');
+  eq(rows.length, 1, 'rows');
+  eq(rows[0].date, '2026-12-10', 'date stays text'); eq(rows[0].bed, '23:40', 'bed stays text');
+  eq(rows[0].hours, 7.17, 'hours'); eq(rows[0].source, 'bot', 'source');
+  ok(/Replaced/.test(w.say('/sleep 0:30 6:45')), 'no replace note');
+  rows = w.rows('Sleep');
+  eq(rows.length, 1, 'rows after re-send'); eq(rows[0].bed, '00:30', 'new bed');
+});
+
+scenario('a bare "23:40 6:50" logs sleep, even right after a tap (not a rename)', () => {
+  const w = lifeWorld('2026-12-10 07:05');
+  w.tap('L|R|' + at('2026-12-10 06:00') / 60000 + '|' + at('2026-12-10 07:00') / 60000);
+  w.poll();
+  const r = w.say('23:40 6:50');
+  ok(/😴 Sleep/.test(r), 'reply: ' + r);
+  eq(w.live()[0].title, 'Recovery', 'block was renamed');
+  eq(w.rows('Sleep').length, 1, 'sleep rows');
+});
+
+scenario('sleep: wake time later than now means last night; nonsense hours refused', () => {
+  const w = lifeWorld('2026-12-10 05:30');
+  const r = w.say('/sleep 23:40 6:50');
+  eq(w.rows('Sleep')[0].date, '2026-12-09', 'date'); ok(/\(Wed 9 Dec\)/.test(r), 'date note: ' + r);
+  ok(/does not look right/.test(w.say('/sleep 1:00 1:10')), '10-minute sleep accepted');
+  ok(/e\.g\. \/sleep 23:40 6:50/.test(w.say('/sleep')), 'empty /sleep gave no example');
+  eq(w.rows('Sleep').length, 1, 'bad entries were saved');
+});
+
+scenario('morning sleep ask: once a day from 05:00, "same as last" button, skipped if logged or not set up', () => {
+  const none = makeWorld('2026-12-10 05:01', { ASKED_HOUR: '2026-12-10 05', SLEEP_LAST: '23:40|06:50' });
+  ok(!none.poll().some(c => c.method === 'sendMessage'), 'asked before setupLifeOS');
+  const w = lifeWorld('2026-12-10 05:01', { SLEEP_ASK_DAY: '', SLEEP_LAST: '23:40|06:50' });
+  const ask = w.poll().find(c => c.method === 'sendMessage' && /Bed → wake/.test(c.body.text));
+  ok(ask, 'no sleep ask');
+  const btn = ask.body.reply_markup.inline_keyboard[0][0];
+  eq(btn.callback_data, 'SL|2340|0650', 'button data'); ok(/23:40 → 06:50/.test(btn.text), 'button text');
+  w.setNow('2026-12-10 09:00');
+  ok(!w.poll().some(c => c.method === 'sendMessage' && /Bed → wake/.test(c.body.text)), 'asked twice');
+  const done = lifeWorld('2026-12-11 04:50');
+  done.setNow('2026-12-11 04:55'); done.say('23:00 4:30');
+  done.props.SLEEP_ASK_DAY = ''; done.setNow('2026-12-11 05:02');
+  ok(!done.poll().some(c => c.method === 'sendMessage' && /Bed → wake/.test(c.body.text)), 'asked although logged');
+});
+
+scenario('"same as last" tap logs after waking, removes the buttons; refuses before the wake time', () => {
+  const early = lifeWorld('2026-12-10 05:30', { SLEEP_ASK_MSG: '77' });
+  early.tap('SL|2340|0650', 77);
+  ok(/has not happened yet/.test(early.replies(early.poll()).join('\n')), 'no refusal');
+  eq(early.rows('Sleep').length, 0, 'logged too early');
+  const w = lifeWorld('2026-12-10 07:10', { SLEEP_ASK_MSG: '77' });
+  w.tap('SL|2340|0650', 77);
+  const out = w.poll();
+  eq(w.rows('Sleep')[0].source, 'tap', 'source');
+  ok(out.some(c => c.method === 'editMessageReplyMarkup' && c.body.message_id === 77), 'buttons not removed');
+  ok(!w.props.SLEEP_ASK_MSG, 'SLEEP_ASK_MSG kept');
+});
+
+scenario('/lift: several exercises, volume, Epley e1RM, bodyweight, PR, bad items reported', () => {
+  const w = lifeWorld('2026-12-10 18:00');
+  const r1 = w.say('/lift bench 60x8x3, squat 80x5x5, pullup bwx10x3, curls heavy');
+  const rows = w.rows('Workout');
+  eq(rows.length, 3, 'rows');
+  eq(rows[0].volume, 1440, 'bench volume'); eq(rows[0].e1rm, 76, 'bench e1RM');
+  eq(rows[1].e1rm, 93.3, 'squat e1RM'); eq(rows[2].kg, 0, 'bodyweight kg');
+  ok(/first log/.test(r1) && /Skipped: curls heavy/.test(r1), 'reply: ' + r1);
+  ok(/bench 65×8×3 .*🏆 PR/.test(w.say('/lift bench 65x8x3')), 'no PR');
+  ok(!/PR/.test(w.say('/lift bench 50x8x3')), 'PR on a lighter set');
+  ok(/Try: \/lift/.test(w.say('/lift')), 'empty /lift gave no example');
+});
+
+scenario('/run: pace, pace PR against similar distances, longest run, nonsense refused', () => {
+  const w = lifeWorld('2026-12-10 07:00');
+  ok(/5 km in 32:00 · pace 6:24 \/km$/.test(w.say('/run 5km 32min')), 'first run reply');
+  ok(/pace 6:00 \/km 🏆 pace PR/.test(w.say('/run 5 30:00')), 'no pace PR');
+  ok(!/pace PR/.test(w.say('/run 2 10')), 'short run compared with longer runs');
+  ok(/10 km in 1:10:00 .*🏆 longest run/.test(w.say('/run 10 1:10:00')), 'no longest run');
+  ok(/does not look right/.test(w.say('/run 5 5')), '1 min/km accepted');
+  eq(w.rows('Run').length, 4, 'rows');
+});
+
+scenario('/med: minutes, optional focus rating, today total', () => {
+  const w = lifeWorld('2026-12-10 07:00');
+  ok(/🧘 15 min · focus 4\/5$/.test(w.say('/med 15 4')), 'first reply');
+  ok(/🧘 10 min\s+\(today: 25 min\)/.test(w.say('/med 10')), 'total');
+  ok(/between 1 and 300/.test(w.say('/med 0')), '0 min accepted');
+  eq(w.rows('Meditation')[1].rating, null, 'no rating stored as empty');
+});
+
+scenario('/weight sets the protein target (1.6 g/kg, 100 g before any weight); one per day', () => {
+  const w = lifeWorld('2026-12-10 07:00');
+  eq(w.ctx.proteinTarget(), 100, 'default target');
+  ok(/Protein target: 112 g\/day/.test(w.say('/weight 70')), 'target from weight');
+  ok(/replaced/.test(w.say('/weight 71')), 'no replace note');
+  eq(w.rows('Weight').length, 1, 'rows'); eq(w.ctx.proteinTarget(), 114, 'updated target');
+  ok(/does not look right/.test(w.say('/weight 7')), '7 kg accepted');
+});
+
+scenario('a Sheets error during a Life OS command is reported to the user', () => {
+  const w = lifeWorld('2026-12-10 07:00');
+  w.sheets.Workout.appendRow = () => { throw new Error('sheets down'); };
+  ok(/⚠️ Error: sheets down/.test(w.say('/lift bench 60x8x3')), 'error swallowed');
+});
+
+scenario('API: secret required (missing, wrong, or unset on the server)', () => {
+  const w = lifeWorld('2026-12-10 07:00');
+  eq(w.api({ action: 'ping' }).error, 'unauthorized', 'no secret');
+  eq(w.api({ secret: 'nope', action: 'ping' }).error, 'unauthorized', 'wrong secret');
+  eq(w.api('not json').error, 'bad json', 'bad json');
+  delete w.props.API_SECRET;
+  eq(w.api({ secret: '', action: 'ping' }).error, 'unauthorized', 'unset secret');
+  const get = JSON.parse(w.ctx.doGet().getContent());
+  ok(get.ok && !get.data, 'GET leaks data');
+});
+
+scenario('API: log through the same parsers as the bot; snapshot returns recent rows and settings', () => {
+  const w = lifeWorld('2026-12-10 07:00');
+  const S = w.props.API_SECRET;
+  eq(w.api({ secret: S, action: 'ping' }).ok, true, 'ping');
+  const a = w.api({ secret: S, action: 'log', type: 'sleep', text: '23:40 6:50' });
+  ok(a.ok && /😴/.test(a.message), 'sleep log: ' + JSON.stringify(a));
+  eq(w.rows('Sleep')[0].source, 'web', 'source');
+  eq(w.api({ secret: S, action: 'log', type: 'run', text: 'fast' }).ok, false, 'bad run accepted');
+  eq(w.api({ secret: S, action: 'log', type: 'dance', text: '1' }).error, 'unknown type', 'unknown type');
+  eq(w.api({ secret: S, action: 'fly' }).error, 'unknown action', 'unknown action');
+  w.api({ secret: S, action: 'log', type: 'lift', text: 'bench 60x8x3' });
+  w.setNow('2026-12-20 07:00');
+  w.api({ secret: S, action: 'log', type: 'weight', text: '70' });
+  const snap = w.api({ secret: S, action: 'snapshot', days: 5 });
+  ok(snap.ok, 'snapshot failed: ' + JSON.stringify(snap));
+  eq(snap.data.sleep.length, 0, 'old sleep included'); eq(snap.data.weight.length, 1, 'weight');
+  eq(snap.data.settings.codename, 'NIGHTJAR', 'codename'); eq(snap.data.proteinTarget, 112, 'protein');
+  ok(snap.data.weight[0]._row === undefined, 'internal _row leaked');
+  eq(w.api({ secret: S, action: 'snapshot' }).data.workout.length, 1, '30-day default');
+});
+
+scenario('/help lists the Life OS commands', () => {
+  const w = makeWorld('2026-12-10 16:00', { ASKED_HOUR: '2026-12-10 16' });
+  ok(/\/lift bench 60x8x3/.test(w.say('/help')), 'help missing /lift');
 });
 
 // ---------- report ----------

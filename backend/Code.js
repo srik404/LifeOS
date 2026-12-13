@@ -53,6 +53,13 @@ const HELP = [
   '/plan  plan tomorrow, one block per line (/plan today for today)',
   '/review  last 7 days',
   'After a tap, any plain message renames that block.',
+  '',
+  'Life OS:',
+  '/sleep 23:40 6:50   (or just send: 23:40 6:50)',
+  '/lift bench 60x8x3, pullup bwx10x3',
+  '/run 5km 32min',
+  '/med 15 4   (minutes, focus 1-5)',
+  '/weight 68.5',
   'You can also recolour events in the Google Calendar app; colour is what counts.',
 ].join('\n');
 
@@ -158,6 +165,10 @@ function runSchedule() {
     setProp('ASKED_HOUR', hourKey);
     askNow(false);
   }
+  if (h >= CFG.firstHour && prop('SLEEP_ASK_DAY') !== day) {   // Life OS: morning sleep ask
+    setProp('SLEEP_ASK_DAY', day);
+    askSleep();
+  }
   if (nowMin >= toMin(CFG.planAt) && prop('PLAN_PROMPT_DAY') !== day) {
     setProp('PLAN_PROMPT_DAY', day);
     sendPlanPrompt();
@@ -260,6 +271,7 @@ function askNow(manual) {
 function onTap(q) {
   tg('answerCallbackQuery', { callback_query_id: q.id });
   const p = q.data.split('|');
+  if (p[0] === 'SL') return onSleepTap(q, p);         // Life OS: "same sleep as last"
   const sm = Number(p[p.length - 2]) * 60000, em = Number(p[p.length - 1]) * 60000;
   const edit = text => tg('editMessageText', { chat_id: q.message.chat.id, message_id: q.message.message_id, text: text });
   if (String(q.message.message_id) === prop('PING_MSG')) delProp('PING_MSG');
@@ -295,8 +307,11 @@ function onText(text) {
   if (cmd === '/log') return askNow(true);
   if (cmd === '/plan') return savePlan(text);
   if (cmd === '/help' || cmd === '/start') return say(HELP);
+  const life = lifeCommand(cmd, text);                // Life OS: /sleep /lift /run /med /weight
+  if (life) return say(life);
   if (customLog(text)) return;
   if (/^[FSXTDKRG]\s+\d/i.test(text)) return say('⚠️ Could not read that. Try: S 18:00-18:30 bot revision');
+  if (isSleepPair(text)) return say(logSleep(text, 'bot'));  // bare "23:40 6:50" = sleep
   renamePending(text);
 }
 
