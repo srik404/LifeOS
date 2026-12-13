@@ -127,8 +127,8 @@ Sent to Telegram and shown on web. Correlations such as: sleep hours vs next-day
 ## 10. Owner-only steps
 Authorize Google scopes · deploy/redeploy the web app · set Script Properties · create the DeepSeek API key · enable GitHub Pages · `clasp login`. Claude must never print or commit secrets.
 
-## 11. Open questions — ask the owner before Phase 1
-- Smartwatch/fitness band, or bot morning question for sleep? (Default: morning question.)
-- Track body weight too? Units (kg, km assumed).
-- Daily protein/calorie target, if any.
-- Preferred name for the site and the owner's agent codename (shown in the HUD).
+## 11. Decisions for Phase 1 (decided 2026-12-13; Claude picked these at the owner's request, all changeable later)
+- **Sleep input:** the bot asks each morning (no wearable). It goes in `runSchedule()` with a once-per-day key, first ask at the start of the ping window (05:00). One tap or one line (`23:40 6:50`); `/sleep` still works anytime.
+- **Body weight:** tracked, optional. `/weight 68.5` or the web form, no daily prompt. Units: kg and km.
+- **Targets:** protein **1.6 g per kg of body weight**, using the latest logged weight, or **100 g/day** until a weight is logged. No calorie target: calories are recorded, not scored. Sleep target 7–9 h (VITALITY rule, §7). All targets live in a Settings sheet and can be edited from the web Settings page.
+- **Names:** the site is **WAR ROOM**. Agent codename in the HUD: **NIGHTJAR**. Both are Settings values, not hard-coded.
