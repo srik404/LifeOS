@@ -683,16 +683,17 @@ scenario('correlate and compare_groups: code computes r, n and group means', () 
   ok(/unknown metric/.test(w.ctx.runTool('correlate', { x: 'vibes', y: 'flow_h' }).error), 'bad metric not reported');
 });
 
-scenario('calendar_blocks: tier and times only, never titles; range capped at 180 days', () => {
+scenario('calendar_blocks: tier, times and titles; plans skipped; range capped at 180 days', () => {
   const w = aiWorld();
   const b = w.ctx.runTool('calendar_blocks', { from: '2026-12-01', to: '2026-12-07' });
   eq(b.count, 8, 'blocks (6 flow + K split in two)');
-  ok(!/secret diary|late scroll|plan only/.test(JSON.stringify(b)), 'titles leaked');
+  ok(b.blocks.some(x => x.title === 'late scroll' && x.tier === 'brainkiller'), 'title missing');
+  ok(!/plan only/.test(JSON.stringify(b)), 'plan block included');
   const r = w.ctx.runTool('daily_table', { from: '2020-01-01', to: '2026-12-07' });
   eq(r.rows.length, 180, 'range not capped');
 });
 
-scenario('analyst loop: calls a tool, answers with its numbers; key sent only as auth; no titles sent', () => {
+scenario('analyst loop: calls a tool, answers with its numbers; key sent only as auth', () => {
   const w = aiWorld();
   w.aiReplies.push(toolCall('correlate', { x: 'sleep_h', y: 'flow_h', lag_days: 1, from: '2026-12-01', to: '2026-12-07' }));
   w.aiReplies.push(say('Across 6 nights, more sleep lined up with more Flow the next day (r 1). Small sample: a hint only.'));
@@ -703,7 +704,6 @@ scenario('analyst loop: calls a tool, answers with its numbers; key sent only as
   ok(w.aiCalls[0].body.tools.length === 5, 'tools offered');
   const second = w.aiCalls[1].body.messages;
   ok(second.some(m => m.role === 'tool' && /"r":1/.test(m.content)), 'tool result not passed back');
-  ok(!w.aiCalls.some(c => /secret diary|late scroll/.test(JSON.stringify(c.body))), 'calendar titles sent to AI');
   ok(!w.aiCalls.some(c => /k-secret/.test(JSON.stringify(c.body))), 'key inside the request body');
   ok(w.sent.some(c => c.method === 'sendChatAction'), 'no typing indicator');
 });

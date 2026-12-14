@@ -109,10 +109,10 @@ No hard-coded if-else evaluation. Split of work:
 - **The AI analyst** decides what to look at, calls the code's tools, reads the results and judges: patterns, what helps or hurts flow, scores, missions. Every number it states must come from a tool result; the code checks this and flags any number it cannot trace.
 
 ### Analyst (built first)
-- Tools (code, deterministic): `daily_table` (one row per day: sleep, training, run, meditation, weight, hours per calendar tier), `correlate` (Pearson r with n, optional day lag), `compare_groups` (mean of a metric on days split by another metric), `calendar_blocks` (tier + times, **never titles**), `get_rows`.
+- Tools (code, deterministic): `daily_table` (one row per day: sleep, training, run, meditation, weight, hours per calendar tier), `correlate` (Pearson r with n, optional day lag), `compare_groups` (mean of a metric on days split by another metric), `calendar_blocks` (tier, times and block titles), `get_rows`.
 - Loop: any OpenAI-compatible chat API with tool calling, from Apps Script only (Script Properties `AI_API_KEY`, `AI_MODEL`, optional `AI_BASE_URL`). Default: **Google Gemini free tier** (no extra spend; the owner's Claude Pro plan has no API access). At most 8 tool steps, then a short answer. Number check: numbers in the answer that appear in no tool result trigger one correction round; anything still untraceable is listed as unverified.
 - Uses: `/ask <question>` (bot), Ask page (web), Weekly Debrief (Sunday 21:00, also `/debrief`).
-- Privacy: only numbers, dates, tiers and exercise names go to the AI provider; no calendar titles, no names. (Free tiers may use inputs to improve the provider's products.) The Time Log calendar is read with a read-only scope.
+- Privacy: the owner chose (2026-12-14) to let the AI see calendar block titles for more accurate analysis. Sent to the AI provider: logged numbers, dates, tiers, exercise names and block titles; no secrets. (Free tiers may use inputs to improve the provider's products.) The Time Log calendar is still read with a read-only scope: Life OS never writes to it.
 - Tone: neutral, patterns not guilt; small samples are called small; correlation is not cause.
 
 ### Game layer (later, AI-judged)

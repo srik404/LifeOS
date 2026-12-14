@@ -3,7 +3,7 @@
  * which tools to call and what the results mean. Results are plain JSON.
  *
  * The Time Log calendar is READ ONLY here (calendar.readonly scope in appsscript.json),
- * and block titles are never read: only colour (tier) and times.
+ * The owner chose to let the analyst read block titles too (what the time was spent on).
  */
 
 const TIER_BY_COLOR = { '3': 'flow', '1': 'shallow', '10': 'fixed', '2': 'fixed', '5': 'timepass',
@@ -60,7 +60,7 @@ function tierOfEvent(ev) {
   return null;                                                      // Peacock = plan, other = unknown: skipped
 }
 
-// Real (non-plan) blocks, split at midnight. No titles.
+// Real (non-plan) blocks, split at midnight, with their titles.
 function calendarBlocks(rg) {
   const c = timelogCal();
   if (!c) return null;
@@ -74,7 +74,8 @@ function calendarBlocks(rg) {
     while (s < e) {
       const midnight = new Date(dayKey(s) + 'T00:00:00').getTime() + DAY;
       const pe = Math.min(e, midnight);
-      out.push({ date: dayKey(s), start: hhmm(s), end: pe === midnight ? '24:00' : hhmm(pe), tier: tier, hours: r2((pe - s) / 3600000) });
+      out.push({ date: dayKey(s), start: hhmm(s), end: pe === midnight ? '24:00' : hhmm(pe), tier: tier, hours: r2((pe - s) / 3600000),
+        title: String(ev.getTitle() || '').slice(0, 80) });
       s = pe;
     }
   });
@@ -187,7 +188,7 @@ function analystTools() {
       },
     },
     calendar_blocks: {
-      description: 'Calendar blocks (tier, date, start, end, hours), oldest first. No titles. Use for timing questions, e.g. what came before Drainer blocks.',
+      description: 'Calendar blocks (date, start, end, hours, tier, title), oldest first. Titles are the owner\'s short notes of what they did. Use for what-and-when questions, e.g. what came before Drainer blocks, or which activities fill Flow time.',
       parameters: { type: 'object', properties: dates },
       run: a => {
         const rg = range(a.from, a.to), b = calendarBlocks(rg);
