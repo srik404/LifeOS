@@ -747,6 +747,15 @@ scenario('weekly debrief: Sunday 21:00 once, only with AI set up; stored for the
   ok(snap.data.aiReady && /Steady week/.test(snap.data.debrief.text), 'debrief not in snapshot');
 });
 
+scenario('questions reach the analyst: /ask@Bot from the menu, and plain text ending in ?', () => {
+  const w = aiWorld();
+  w.aiReplies.push(say('Answer one.'), say('Answer two.'));
+  eq(w.say('/ask@LifeOSBot how did I sleep?'), 'Answer one.', 'menu form');
+  eq(w.say('how did I sleep this week?'), 'Answer two.', 'plain question');
+  ok(/Not sure what that is/.test(w.say('hello there')), 'non-question sent to AI');
+  eq(w.aiCalls.length, 2, 'AI calls');
+});
+
 scenario('API ask: needs the secret, returns the analyst answer', () => {
   const w = aiWorld();
   eq(w.api({ action: 'ask', question: 'x' }).error, 'unauthorized', 'no secret');

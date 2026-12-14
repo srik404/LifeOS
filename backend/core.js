@@ -28,7 +28,7 @@ const HELP = [
   '/med 15 4   (minutes, focus 1-5)',
   '/weight 68.5',
   '',
-  '/ask <question>   ask the analyst about your own data',
+  '/ask <question>   ask the analyst (or just send a question ending in ?)',
   '/debrief   this week\'s debrief now (also sent Sundays 21:00)',
   '',
   'Replies can take up to ' + CFG.pollMinutes + ' min (the bot checks in every few minutes).',
@@ -141,12 +141,13 @@ function onTap(q) {
 }
 
 function onText(text) {
-  const cmd = text.split(/\s/)[0].toLowerCase();
+  const cmd = text.split(/\s/)[0].toLowerCase().replace(/@\w+$/, '');   // '/ask@MyBot' from the command menu
   if (cmd === '/ping') return say('pong');
   if (cmd === '/help' || cmd === '/start') return say(HELP);
   const life = lifeCommand(cmd, text);
   if (life) return say(life);
   if (isSleepPair(text)) return say(logSleep(text, 'bot'));
+  if (cmd[0] !== '/' && /[a-z]/i.test(text) && /\?\s*$/.test(text)) { typing(); return say(askAnalyst(text)); }  // plain question
   say('Not sure what that is.\n\n' + HELP);
 }
 
