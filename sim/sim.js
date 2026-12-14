@@ -161,8 +161,17 @@ function makeWorld(nowStr, props) {
     },
     CalendarApp: { getCalendarById: () => calendar, getCalendarsByName: () => [calendar], createCalendar: () => calendar },
     UrlFetchApp: { fetch: (url, o) => {
+      if (/chat\/completions/.test(url)) {           // fake AI service: scenarios script its replies
+        const body = JSON.parse(o.payload);
+        w.aiCalls.push({ url, auth: o.headers && o.headers.Authorization, body });
+        const next = w.aiReplies.shift();
+        if (!next) return { getResponseCode: () => 500, getContentText: () => 'no scripted reply' };
+        if (next.status) return { getResponseCode: () => next.status, getContentText: () => next.text || '' };
+        const message = typeof next === 'function' ? next(body) : next;
+        return { getResponseCode: () => 200, getContentText: () => JSON.stringify({ choices: [{ message }] }) };
+      }
       const r = telegram(url.split('/').pop(), JSON.parse(o.payload));
-      return { getContentText: () => JSON.stringify(r) };
+      return { getResponseCode: () => 200, getContentText: () => JSON.stringify(r) };
     } },
     Utilities: { formatDate, getUuid: () => 'aaaaaaaa-bbbb-cccc-dddd-' + String(++uuid).padStart(12, '0') },
     Session: { getScriptTimeZone: () => 'Asia/Kolkata' },
@@ -173,7 +182,7 @@ function makeWorld(nowStr, props) {
       newTrigger: fn => ({ timeBased: () => ({ everyMinutes: n => ({ create: () => { w.triggers.push({ fn: fn, every: n }); } }) }) }),
     },
   };
-  w.errors = []; w.triggers = [];
+  w.errors = []; w.triggers = []; w.aiCalls = []; w.aiReplies = [];
   vm.createContext(ctx);
   SOURCES.forEach(s => vm.runInContext(s.code, ctx, { filename: s.name }));
 
@@ -631,6 +640,120 @@ scenario('API: log through the same parsers as the bot; snapshot returns recent 
   eq(snap.data.settings.codename, 'NIGHTJAR', 'codename'); eq(snap.data.proteinTarget, 112, 'protein');
   ok(snap.data.weight[0]._row === undefined, 'internal _row leaked');
   eq(w.api({ secret: S, action: 'snapshot' }).data.workout.length, 1, '30-day default');
+});
+
+// ---------- AI analyst ----------
+
+// A set-up Life OS world with the AI configured and a small known dataset:
+// nights of 5,6,7,8,6,7 h (Dec 1-6) and Flow the next day of 1,2,3,4,2,3 h (Dec 2-7): r = 1 at lag 1.
+function aiWorld(nowStr, props) {
+  const w = lifeWorld(nowStr || '2026-12-08 10:00', Object.assign({ AI_API_KEY: 'k-secret', AI_MODEL: 'm1' }, props || {}));
+  const sleep = [5, 6, 7, 8, 6, 7], flow = [1, 2, 3, 4, 2, 3];
+  sleep.forEach((h, i) => w.ctx.addRow('Sleep', { date: '2026-12-0' + (i + 1), bed: '23:00', wake: '06:00', hours: h }));
+  flow.forEach((h, i) => w.addEvent('secret diary ' + i, '2026-12-0' + (i + 2) + ' 09:00', '2026-12-0' + (i + 2) + ' ' + String(9 + h).padStart(2, '0') + ':00', '3'));
+  w.addEvent('plan only', '2026-12-03 15:00', '2026-12-03 16:00', '7');               // plan: ignored
+  w.addEvent('late scroll', '2026-12-04 23:00', '2026-12-05 01:00', '11');              // Brain-killer across midnight
+  w.ctx.addRow('Workout', { date: '2026-12-03', exercise: 'bench', kg: 60, reps: 8, sets: 3, volume: 1440, e1rm: 76 });
+  w.ctx.addRow('Workout', { date: '2026-12-03', exercise: 'squat', kg: 80, reps: 5, sets: 3, volume: 1200, e1rm: 93.3 });
+  return w;
+}
+const toolCall = (name, args, id) => ({ content: null, tool_calls: [{ id: id || 'c1', type: 'function', function: { name, arguments: JSON.stringify(args) } }] });
+const say = text => ({ content: text });
+
+scenario('daily_table: merges sheets and calendar; plans skipped; blocks split at midnight; 0 vs null', () => {
+  const w = aiWorld();
+  const t = w.ctx.runTool('daily_table', { from: '2026-12-01', to: '2026-12-07' });
+  const d = date => t.rows.find(r => r.date === date);
+  eq(t.rows.length, 7, 'days');
+  eq(d('2026-12-03').lift_volume, 2640, 'lift volume summed'); eq(d('2026-12-03').lift_sets, 6, 'sets');
+  eq(d('2026-12-03').flow_h, 2, 'flow (plan block skipped)'); eq(d('2026-12-03').logged_h, 2, 'logged hours');
+  eq(d('2026-12-04').brainkiller_h, 1, 'K before midnight'); eq(d('2026-12-05').brainkiller_h, 1, 'K after midnight');
+  eq(d('2026-12-01').flow_h, null, 'no calendar that day = null');
+  eq(d('2026-12-07').sleep_h, null, 'no sleep logged = null'); eq(d('2026-12-07').run_km, 0, 'no run = 0');
+  eq(d('2026-12-01').bed_h, 23, 'bed hour');
+});
+
+scenario('correlate and compare_groups: code computes r, n and group means', () => {
+  const w = aiWorld();
+  const c = w.ctx.runTool('correlate', { x: 'sleep_h', y: 'flow_h', lag_days: 1, from: '2026-12-01', to: '2026-12-07' });
+  eq(c.n, 6, 'pairs'); eq(c.r, 1, 'r'); ok(/small sample/.test(c.note), 'no small-sample note');
+  const g = w.ctx.runTool('compare_groups', { metric: 'flow_h', split_by: 'sleep_h', threshold: 7, lag_days: 1, from: '2026-12-01', to: '2026-12-07' });
+  eq(g.below.n, 3, 'below n'); eq(g.below.mean, 1.67, 'below mean');
+  eq(g.at_or_above.n, 3, 'above n'); eq(g.at_or_above.mean, 3.33, 'above mean'); eq(g.difference, 1.67, 'difference');
+  ok(/unknown metric/.test(w.ctx.runTool('correlate', { x: 'vibes', y: 'flow_h' }).error), 'bad metric not reported');
+});
+
+scenario('calendar_blocks: tier and times only, never titles; range capped at 180 days', () => {
+  const w = aiWorld();
+  const b = w.ctx.runTool('calendar_blocks', { from: '2026-12-01', to: '2026-12-07' });
+  eq(b.count, 8, 'blocks (6 flow + K split in two)');
+  ok(!/secret diary|late scroll|plan only/.test(JSON.stringify(b)), 'titles leaked');
+  const r = w.ctx.runTool('daily_table', { from: '2020-01-01', to: '2026-12-07' });
+  eq(r.rows.length, 180, 'range not capped');
+});
+
+scenario('analyst loop: calls a tool, answers with its numbers; key sent only as auth; no titles sent', () => {
+  const w = aiWorld();
+  w.aiReplies.push(toolCall('correlate', { x: 'sleep_h', y: 'flow_h', lag_days: 1, from: '2026-12-01', to: '2026-12-07' }));
+  w.aiReplies.push(say('Across 6 nights, more sleep lined up with more Flow the next day (r 1). Small sample: a hint only.'));
+  const r = w.say('/ask does sleep change my flow?');
+  ok(/r 1\)/.test(r) && !/Not traced/.test(r), 'reply: ' + r);
+  eq(w.aiCalls.length, 2, 'AI calls');
+  eq(w.aiCalls[0].auth, 'Bearer k-secret', 'auth header'); eq(w.aiCalls[0].body.model, 'm1', 'model');
+  ok(w.aiCalls[0].body.tools.length === 5, 'tools offered');
+  const second = w.aiCalls[1].body.messages;
+  ok(second.some(m => m.role === 'tool' && /"r":1/.test(m.content)), 'tool result not passed back');
+  ok(!w.aiCalls.some(c => /secret diary|late scroll/.test(JSON.stringify(c.body))), 'calendar titles sent to AI');
+  ok(!w.aiCalls.some(c => /k-secret/.test(JSON.stringify(c.body))), 'key inside the request body');
+  ok(w.sent.some(c => c.method === 'sendChatAction'), 'no typing indicator');
+});
+
+scenario('number check: an invented number triggers one correction; if it stays, it is flagged', () => {
+  const w = aiWorld();
+  w.aiReplies.push(toolCall('compare_groups', { metric: 'flow_h', split_by: 'sleep_h', threshold: 7, lag_days: 1, from: '2026-12-01', to: '2026-12-07' }));
+  w.aiReplies.push(say('After 7+ h nights you average 4.7 h of Flow.'));
+  w.aiReplies.push(say('After 7+ h nights: 3.33 h of Flow vs 1.67 h after shorter nights (3 days each).'));
+  const r = w.say('/ask sleep vs flow');
+  ok(/3\.33/.test(r) && !/4\.7/.test(r) && !/Not traced/.test(r), 'reply: ' + r);
+  ok(/do not appear in any tool result: 4\.7/.test(JSON.stringify(w.aiCalls[2].body.messages)), 'no correction request');
+  const w2 = aiWorld();
+  w2.aiReplies.push(say('You slept 58.5 hours this week.'), say('You slept 58.5 hours this week.'));
+  ok(/⚠️ Not traced to your data: 58\.5/.test(w2.say('/ask how much did I sleep?')), 'unflagged invented number');
+});
+
+scenario('analyst: not set up, empty question, AI error and runaway loops all get clear replies', () => {
+  const off = lifeWorld('2026-12-08 10:00');
+  ok(/AI is not set up/.test(off.say('/ask anything')), 'no setup hint');
+  const w = aiWorld();
+  ok(/Ask about your own data/.test(w.say('/ask')), 'no examples for empty /ask');
+  w.aiReplies.push({ status: 429, text: 'quota' });
+  const r = w.say('/ask hi');
+  ok(/AI request failed: AI service answered 429/.test(r) && !/k-secret/.test(r), 'reply: ' + r);
+  for (let i = 0; i < 9; i++) w.aiReplies.push(toolCall('daily_table', {}));
+  ok(/too many steps/.test(w.say('/ask loop forever')), 'loop not stopped');
+});
+
+scenario('weekly debrief: Sunday 21:00 once, only with AI set up; stored for the website', () => {
+  const off = lifeWorld('2026-12-13 21:05');
+  off.props.SLEEP_ASK_DAY = '2026-12-13';
+  ok(!off.poll().some(c => c.method === 'sendMessage'), 'debrief without AI');
+  const w = aiWorld('2026-12-13 21:05');                                  // Sunday
+  w.aiReplies.push(say('Steady week. Flow held at 2 h on most days.'));
+  const sent = w.replies(w.poll());
+  ok(has(sent, /📋 Weekly debrief\n\nSteady week/), 'no debrief: ' + sent);
+  w.setNow('2026-12-13 22:00');
+  ok(!w.replies(w.poll()).some(t => /Weekly debrief/.test(t)), 'sent twice');
+  const snap = w.api({ secret: w.props.API_SECRET, action: 'snapshot' });
+  ok(snap.data.aiReady && /Steady week/.test(snap.data.debrief.text), 'debrief not in snapshot');
+});
+
+scenario('API ask: needs the secret, returns the analyst answer', () => {
+  const w = aiWorld();
+  eq(w.api({ action: 'ask', question: 'x' }).error, 'unauthorized', 'no secret');
+  eq(w.api({ secret: w.props.API_SECRET, action: 'ask', question: ' ' }).error, 'empty question', 'empty');
+  w.aiReplies.push(say('Not enough data to say yet.'));
+  const a = w.api({ secret: w.props.API_SECRET, action: 'ask', question: 'how am I doing?' });
+  ok(a.ok && a.answer === 'Not enough data to say yet.', JSON.stringify(a));
 });
 
 // ---------- run and report ----------

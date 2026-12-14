@@ -5,11 +5,12 @@ import Unlock from './Unlock';
 import Home from './Home';
 import LogPage from './LogPage';
 import SettingsPage from './SettingsPage';
+import AskPage from './AskPage';
 
-type Route = 'home' | 'log' | 'settings';
+type Route = 'home' | 'log' | 'ask' | 'settings';
 const routeOf = (): Route => {
   const h = location.hash.replace('#/', '');
-  return h === 'log' || h === 'settings' ? h : 'home';
+  return h === 'log' || h === 'ask' || h === 'settings' ? h : 'home';
 };
 
 export type Sync = { state: 'idle' | 'syncing' | 'ok' | 'offline' | 'error'; note?: string };
@@ -74,11 +75,13 @@ export default function App() {
       <main>
         {route === 'home' && <Home snap={snap} />}
         {route === 'log' && <LogPage cfg={cfg} onLogged={() => { setPending(outbox().length); sync_(cfg); }} />}
+        {route === 'ask' && <AskPage cfg={cfg} snap={snap} />}
         {route === 'settings' && <SettingsPage cfg={cfg} snap={snap} pending={pending} onRefresh={() => sync_(cfg)} onLock={lock} />}
       </main>
       <nav className="tabs">
         <a href="#/" className={route === 'home' ? 'on' : ''}>War Room</a>
         <a href="#/log" className={route === 'log' ? 'on' : ''}>Log</a>
+        <a href="#/ask" className={route === 'ask' ? 'on' : ''}>Ask</a>
         <a href="#/settings" className={route === 'settings' ? 'on' : ''}>Settings</a>
       </nav>
     </div>

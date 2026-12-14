@@ -23,7 +23,7 @@ Single user only. No sign-up, no multi-tenant design.
 | Database | **Google Sheets**, one tab per domain |
 | Productivity source | Existing **Time Log Google Calendar** with colour tiers (see §6) |
 | Bot | **Life OS Telegram bot** (own BotFather token, polling every 5 min, one trigger). The calendar bot is separate and untouched |
-| AI | **DeepSeek API** (OpenAI-compatible, `https://api.deepseek.com/chat/completions`, model `deepseek-chat`), called **only from Apps Script** via `UrlFetchApp` |
+| AI | Any **OpenAI-compatible** chat API with tool calling (default: Gemini free tier), called **only from Apps Script** via `UrlFetchApp` |
 | Deploy | `clasp` for Apps Script; GitHub Actions → Pages for frontend |
 
 ### API rules
@@ -103,30 +103,31 @@ Calendar colour tiers: F Flow (3 Grape) · S Shallow (1 Lavender) · X Fixed (10
 - Review language stays neutral: patterns, no guilt.
 - Test every backend change in `sim/` with `TZ=Asia/Kolkata`, all scenarios passing, before pushing.
 
-## 7. Game layer
-Stats: **STR, END, FOCUS, KNOW, VITALITY, CAREER**. Each has XP → level (curve: `xpForLevel(n) = 100 * n^1.5`, tune later).
-Starting XP rules (tune later):
-- STR: volume-based, PR bonus +50.
-- END: per km, pace PR bonus.
-- FOCUS: meditation minutes + Flow-tier hours; Brain-killer hours give 0 (never negative).
-- KNOW: study minutes + quiz score.
-- VITALITY: sleep 7–9 h and protein target hit.
-- CAREER: work Flow hours + logged wins.
-Overall **rank** from total level: Recruit → Operative → Field Agent → Specialist → Shadow → Legend (original names).
-Streaks per module with small XP multipliers. Daily "missions" (3 auto-picked from weakest stats). Level-up = glitch + gold flash animation.
+## 7. Principle: code records and counts, AI judges (decided 2026-12-14)
+No hard-coded if-else evaluation. Split of work:
+- **Code** records facts (parsing `60x8x3`, calendar blocks to hours) and does all arithmetic (sums, means, correlations). Models get numbers wrong, so a model never computes or invents one.
+- **The AI analyst** decides what to look at, calls the code's tools, reads the results and judges: patterns, what helps or hurts flow, scores, missions. Every number it states must come from a tool result; the code checks this and flags any number it cannot trace.
+
+### Analyst (built first)
+- Tools (code, deterministic): `daily_table` (one row per day: sleep, training, run, meditation, weight, hours per calendar tier), `correlate` (Pearson r with n, optional day lag), `compare_groups` (mean of a metric on days split by another metric), `calendar_blocks` (tier + times, **never titles**), `get_rows`.
+- Loop: any OpenAI-compatible chat API with tool calling, from Apps Script only (Script Properties `AI_API_KEY`, `AI_MODEL`, optional `AI_BASE_URL`). Default: **Google Gemini free tier** (no extra spend; the owner's Claude Pro plan has no API access). At most 8 tool steps, then a short answer. Number check: numbers in the answer that appear in no tool result trigger one correction round; anything still untraceable is listed as unverified.
+- Uses: `/ask <question>` (bot), Ask page (web), Weekly Debrief (Sunday 21:00, also `/debrief`).
+- Privacy: only numbers, dates, tiers and exercise names go to the AI provider; no calendar titles, no names. (Free tiers may use inputs to improve the provider's products.) The Time Log calendar is read with a read-only scope.
+- Tone: neutral, patterns not guilt; small samples are called small; correlation is not cause.
+
+### Game layer (later, AI-judged)
+Stats: **STR, END, FOCUS, KNOW, VITALITY, CAREER**, XP → level (`xpForLevel(n) = 100 * n^1.5`, tune later). Daily, the AI reads the day's data and awards XP per stat against a short written rubric, with a one-line reason each; the award is stored so it never changes on reload. Missions: the AI picks tomorrow's three from what it found. Rank names: Recruit → Operative → Field Agent → Specialist → Shadow → Legend. Level-up = glitch + gold flash.
 
 ## 8. Weekly Debrief (Sunday)
-Sent to Telegram and shown on web. Correlations such as: sleep hours vs next-day Flow hours, meal timing/size vs afternoon Drainer/Brain-killer blocks, meditation days vs Flow. Show the numbers plainly, no judgement. DeepSeek may write a short neutral summary from the computed numbers (never invent numbers).
+The analyst runs on the last 7 days (with earlier weeks for comparison), finds the patterns itself with the tools, and sends a short neutral debrief to Telegram and the web. No fixed list of correlations.
 
 ## 9. Build order (each phase ends usable)
-0. **Setup:** `clasp clone` the calendar bot into `timelog/` (reference + read-only source of tier rules), create repo, sim.
-1. **Backend core:** Sheets schema, API router with secret, sleep/workout/run/meditation endpoints + bot commands.
-2. **Frontend shell:** unlock screen, Log page (works without 3D), data cache, deploy to Pages.
-3. **War Room 3D scene:** hologram, zones, HUD panels, mobile performance tiers.
-4. **Nutrition:** FoodTable, `/ate`, DeepSeek fallback.
-5. **Study + Quiz:** notes, DeepSeek question generation, Sunday quiz (web + Telegram).
-6. **Game layer:** XP, levels, ranks, streaks, missions, level-up effects.
-7. **Weekly Debrief + pattern engine.**
+0. **Setup** ✓ · 1. **Backend core** ✓ · 2. **Frontend shell** ✓
+3. **AI analyst:** tools, DeepSeek loop with number check, `/ask`, Weekly Debrief, web Ask page.
+4. **War Room 3D scene:** hologram, zones, HUD panels, mobile performance tiers.
+5. **Nutrition:** FoodTable, `/ate`, AI estimate for unknown foods (confirmed once).
+6. **Study + Quiz:** notes, AI question generation, Sunday quiz.
+7. **Game layer:** AI-awarded XP, levels, ranks, missions, level-up effects.
 
 ## 10. Owner-only steps
 Authorize Google scopes · deploy/redeploy the web app · set Script Properties · create the DeepSeek API key · enable GitHub Pages · `clasp login`. Claude must never print or commit secrets.
@@ -134,5 +135,5 @@ Authorize Google scopes · deploy/redeploy the web app · set Script Properties 
 ## 11. Decisions for Phase 1 (decided 2026-12-13; Claude picked these at the owner's request, all changeable later)
 - **Sleep input:** the bot asks each morning (no wearable). It goes in `runSchedule()` with a once-per-day key, first ask at the start of the ping window (05:00). One tap or one line (`23:40 6:50`); `/sleep` still works anytime.
 - **Body weight:** tracked, optional. `/weight 68.5` or the web form, no daily prompt. Units: kg and km.
-- **Targets:** protein **1.6 g per kg of body weight**, using the latest logged weight, or **100 g/day** until a weight is logged. No calorie target: calories are recorded, not scored. Sleep target 7–9 h (VITALITY rule, §7). All targets live in a Settings sheet and can be edited from the web Settings page.
+- **Targets:** protein **1.6 g per kg of body weight**, using the latest logged weight, or **100 g/day** until a weight is logged. No calorie target: calories are recorded, not scored. Sleep target 7–9 h (a reference the AI sees, not a scoring rule). All targets live in a Settings sheet and can be edited from the web Settings page.
 - **Names:** the site is **WAR ROOM**. Agent codename in the HUD: **NIGHTJAR**. Both are Settings values, not hard-coded.

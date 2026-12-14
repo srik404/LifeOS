@@ -122,3 +122,11 @@ fieldset .full { grid-column: 1 / -1; }
 .table-view summary { cursor: pointer; }
 .table-view table { width: 100%; border-collapse: collapse; margin-top: 6px; }
 .table-view th, .table-view td { text-align: left; padding: 4px 6px; border-bottom: 1px solid var(--steel); font-weight: 400; }
+
+/* ask */
+.ask { display: flex; flex-direction: column; gap: 12px; }
+textarea { font: inherit; color: var(--text); background: var(--void); border: 1px solid var(--steel); padding: 10px; resize: vertical; width: 100%; }
+textarea:focus-visible { outline: 2px solid var(--crimson); outline-offset: 2px; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip { font-family: system-ui, sans-serif; text-transform: none; letter-spacing: 0; font-size: 0.82rem; min-height: 36px; padding: 6px 10px; color: var(--muted); }
+.reply { font-family: system-ui, sans-serif; font-size: 0.95rem; line-height: 1.5; }

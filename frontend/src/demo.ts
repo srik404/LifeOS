@@ -16,6 +16,8 @@ function seed(): Snapshot {
     run: [{ date: day(2), km: 5, minutes: 31, pace: 6.2 }],
     meditation: [{ date: day(), minutes: 12, rating: 4 }],
     weight: [{ date: day(3), kg: 70 }],
+    aiReady: true,
+    debrief: { at: day(), text: 'DEMO · Steady week: sleep averaged 6.9 h, two lifting days, Flow highest after the longest nights. Worth trying: lights out by 23:30 on two weeknights.' },
   };
 }
 const load = (): Snapshot => { try { return JSON.parse(localStorage.getItem(KEY) || '') } catch { return seed(); } };
@@ -26,6 +28,7 @@ export async function demoCall(body: Record<string, any>) {
   const s = load();
   if (body.action === 'ping') return { ok: true };
   if (body.action === 'snapshot') { s.today = day(); s.at = new Date().toLocaleTimeString(); return { ok: true, data: s }; }
+  if (body.action === 'ask') return { ok: true, answer: 'DEMO · The real analyst reads your data with its tools and answers here. Example: over 12 nights, Flow the next day averaged 2.9 h after 7+ h of sleep vs 1.6 h after shorter nights (6 days each). A hint, not a finding yet.' };
   if (body.action === 'log') {
     const t = String(body.text);
     if (body.type === 'weight') { s.weight.push({ date: day(), kg: Number(t) }); s.proteinTarget = Math.round(Number(t) * 1.6); }

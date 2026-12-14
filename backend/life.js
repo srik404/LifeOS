@@ -13,6 +13,8 @@ function lifeCommand(cmd, text) {
     case '/run':    return logRun(arg);
     case '/med':    return logMed(arg);
     case '/weight': return logWeight(arg);
+    case '/ask':    typing(); return askAnalyst(arg);
+    case '/debrief': typing(); return weeklyDebrief();
     default:        return null;
   }
 }

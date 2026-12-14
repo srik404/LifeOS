@@ -6,6 +6,7 @@
  *   { secret, action: 'ping' }
  *   { secret, action: 'snapshot', days: 30 }
  *   { secret, action: 'log', type: 'sleep'|'lift'|'run'|'med'|'weight', text: '23:40 6:50' }
+ *   { secret, action: 'ask', question: '...' }          (AI analyst; debrief: true for the weekly one)
  * Replies: { ok: true, ... } or { ok: false, error }.
  * GET carries no secret (it would sit in URLs and logs): it only says the API is up.
  */
@@ -26,6 +27,13 @@ function doPost(e) {
     switch (req.action) {
       case 'ping':     return out_({ ok: true, time: stamp() });
       case 'snapshot': return out_({ ok: true, data: snapshot_(Number(req.days) || 30) });
+      case 'ask': {
+        const q = String(req.question || '').trim();
+        if (!q) return out_({ ok: false, error: 'empty question' });
+        if (!aiReady()) return out_({ ok: false, error: 'AI not set up (AI_API_KEY, AI_MODEL)' });
+        const answer = req.debrief ? weeklyDebrief() : runAnalyst(q.slice(0, 1000));
+        return out_({ ok: answer.indexOf('⚠️') !== 0, answer: answer });
+      }
       case 'log': {
         const msg = logByType(req.type, String(req.text || ''));
         if (msg === null) return out_({ ok: false, error: 'unknown type' });
@@ -41,7 +49,8 @@ function doPost(e) {
 
 function snapshot_(days) {
   const since = fmt(Date.now() - Math.min(days, 400) * DAY, 'yyyy-MM-dd');
-  const data = { today: today(), at: stamp(), settings: settings(), proteinTarget: proteinTarget() };
+  const data = { today: today(), at: stamp(), settings: settings(), proteinTarget: proteinTarget(),
+    aiReady: aiReady(), debrief: lastDebrief() };
   DATA_TABS.forEach(t => { data[t.toLowerCase()] = strip(readRows(t, since)); });
   return data;
 }

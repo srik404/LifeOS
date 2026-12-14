@@ -1,0 +1,144 @@
+/**
+ * The AI analyst loop. Any OpenAI-compatible chat API with tool calling.
+ * Script Properties:
+ *   AI_API_KEY   (required, secret)
+ *   AI_MODEL     (required, e.g. a current Gemini Flash model name from Google AI Studio)
+ *   AI_BASE_URL  (optional; default Gemini's OpenAI-compatible endpoint. DeepSeek:
+ *                 https://api.deepseek.com/chat/completions)
+ *
+ * The model decides what to look at; the tools (analyst.js) compute every number.
+ * Before an answer goes out, every number in it is checked against the tool results.
+ */
+
+const AI_DEFAULT_URL = 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions';
+const AI_MAX_STEPS = 8;
+const AI_NOT_SET = '⚠️ The AI is not set up yet: add AI_API_KEY and AI_MODEL in the Life OS project\'s Script properties.';
+
+function aiReady() { return !!(prop('AI_API_KEY') && prop('AI_MODEL')); }
+
+function aiChat(messages, tools) {
+  const body = { model: prop('AI_MODEL'), messages: messages, temperature: 0.2 };
+  if (tools) body.tools = tools;
+  const res = UrlFetchApp.fetch(prop('AI_BASE_URL') || AI_DEFAULT_URL, {
+    method: 'post', contentType: 'application/json', muteHttpExceptions: true,
+    headers: { Authorization: 'Bearer ' + prop('AI_API_KEY') },
+    payload: JSON.stringify(body),
+  });
+  const code = res.getResponseCode(), text = res.getContentText();
+  if (code !== 200) throw new Error('AI service answered ' + code + ': ' + text.slice(0, 160));
+  const msg = (JSON.parse(text).choices || [])[0];
+  if (!msg || !msg.message) throw new Error('AI service gave no answer');
+  return msg.message;
+}
+
+function analystSystemPrompt() {
+  const st = settings();
+  return [
+    'You are the analyst inside a personal life-tracking system for one person. Today is '
+      + fmt(Date.now(), 'EEE yyyy-MM-dd') + '. Their sleep target is ' + st.sleepMin + '-' + st.sleepMax
+      + ' h; protein target ' + proteinTarget() + ' g/day.',
+    'Data: sleep, lifting, runs, meditation, body weight, and a time-log calendar where each block has a tier:'
+      + ' Flow (deep work), Shallow, Fixed (meals, commute), Time-pass, Drainer (slight flow killer),'
+      + ' Brain-killer (worst), Recovery, Training.',
+    'How to work:',
+    '- Look at the data with the tools before saying anything about it. Decide yourself what is worth checking.',
+    '- Never calculate a statistic yourself (averages, totals, correlations, differences): call daily_table,'
+      + ' correlate or compare_groups and use their numbers. Every number you write must appear in a tool result.',
+    '- Say how many days a finding rests on. Under 10 days is a hint, not a finding. Correlation is not cause.',
+    '- Tone: neutral and plain, like a good coach reading a log. Patterns, not judgement. No guilt, no hype,'
+      + ' no motivational filler. Describe Drainer and Brain-killer time as data.',
+    '- If the data cannot answer the question, say what is missing.',
+    '- Reply in plain text for a phone screen: under 150 words unless asked for more, no tables, no markdown headings.',
+  ].join('\n');
+}
+
+function toolSpecs() {
+  const t = analystTools();
+  return Object.keys(t).map(name => ({ type: 'function',
+    function: { name: name, description: t[name].description, parameters: t[name].parameters } }));
+}
+
+// Numbers in the answer that appear in no tool result (or the question / prompt).
+// Ignores dates, clock times and small whole numbers (counts like "3 days").
+function untracedNumbers(answer, sources) {
+  const known = [];
+  sources.join(' ').replace(/-?\d+(?:\.\d+)?/g, m => { known.push(Number(m)); return m; });
+  const text = String(answer || '').replace(/\d{4}-\d{2}-\d{2}/g, ' ').replace(/\d{1,2}:\d{2}/g, ' ');
+  const out = [];
+  (text.match(/\d+(?:\.\d+)?/g) || []).forEach(s => {
+    const v = Number(s);
+    if (Number.isInteger(v) && v <= 10) return;
+    const dp = (s.split('.')[1] || '').length, tol = 0.5 * Math.pow(10, -dp) + 1e-9;
+    const hit = known.some(k => Math.abs(k - v) <= tol || Math.abs(Math.abs(k) - v) <= tol);
+    if (!hit && out.indexOf(s) < 0) out.push(s);
+  });
+  return out;
+}
+
+// Runs the loop. Returns the answer text (never throws for AI-side problems).
+function runAnalyst(question) {
+  if (!aiReady()) return AI_NOT_SET;
+  const sys = analystSystemPrompt();
+  const messages = [{ role: 'system', content: sys }, { role: 'user', content: question }];
+  const sources = [sys, question];
+  const tools = toolSpecs();
+  let corrected = false;
+  try {
+    for (let step = 0; step < AI_MAX_STEPS; step++) {
+      const m = aiChat(messages, tools);
+      if (m.tool_calls && m.tool_calls.length) {
+        messages.push({ role: 'assistant', content: m.content || '', tool_calls: m.tool_calls });
+        m.tool_calls.forEach(c => {
+          let args = {};
+          try { args = JSON.parse((c.function && c.function.arguments) || '{}'); } catch (e) { args = {}; }
+          const out = JSON.stringify(runTool(c.function && c.function.name, args));
+          sources.push(out);
+          messages.push({ role: 'tool', tool_call_id: c.id, content: out.slice(0, 20000) });
+        });
+        continue;
+      }
+      const answer = String(m.content || '').trim();
+      if (!answer) return '⚠️ The AI returned an empty answer. Try asking again.';
+      const bad = untracedNumbers(answer, sources);
+      if (bad.length && !corrected) {             // one chance to fix it with real numbers
+        corrected = true;
+        messages.push({ role: 'assistant', content: answer });
+        messages.push({ role: 'user', content: 'These numbers in your answer do not appear in any tool result: '
+          + bad.join(', ') + '. Get them from a tool (or drop them), then give the corrected answer only.' });
+        continue;
+      }
+      return answer + (bad.length ? '\n\n⚠️ Not traced to your data: ' + bad.join(', ') : '');
+    }
+    return '⚠️ The analysis took too many steps and was stopped. Try a narrower question.';
+  } catch (e) {
+    console.error(e);
+    return '⚠️ AI request failed: ' + String(e.message || e).slice(0, 200);
+  }
+}
+
+// ---------- uses ----------
+
+const ASK_HELP = 'Ask about your own data, e.g.\n/ask does my sleep change my flow hours the next day?\n'
+  + '/ask what usually comes before my Brain-killer blocks?\n/ask how has my training gone this month?';
+
+function askAnalyst(question) {
+  const q = String(question || '').trim();
+  if (!q) return ASK_HELP;
+  if (!aiReady()) return AI_NOT_SET;
+  return runAnalyst(q.slice(0, 1000));
+}
+
+function weeklyDebrief() {
+  if (!aiReady()) return AI_NOT_SET;
+  const end = today(), start = fmt(Date.now() - 6 * DAY, 'yyyy-MM-dd'), base = fmt(Date.now() - 27 * DAY, 'yyyy-MM-dd');
+  const text = runAnalyst('Write my weekly debrief for ' + start + ' to ' + end + ', compared with ' + base + ' to '
+    + fmt(Date.now() - 7 * DAY, 'yyyy-MM-dd') + '. Find the two or three most notable patterns yourself (sleep, training,'
+    + ' meditation, and how they line up with Flow, Drainer and Brain-killer hours or timing). End with one thing worth'
+    + ' trying next week, as a suggestion. Under 200 words.');
+  if (text.indexOf('⚠️') !== 0) { setProp('LAST_DEBRIEF', JSON.stringify({ at: stamp(), text: text })); }
+  return '📋 Weekly debrief\n\n' + text;
+}
+
+function lastDebrief() {
+  try { return JSON.parse(prop('LAST_DEBRIEF') || 'null'); } catch (e) { return null; }
+}

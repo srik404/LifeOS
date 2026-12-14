@@ -28,6 +28,9 @@ const HELP = [
   '/med 15 4   (minutes, focus 1-5)',
   '/weight 68.5',
   '',
+  '/ask <question>   ask the analyst about your own data',
+  '/debrief   this week\'s debrief now (also sent Sundays 21:00)',
+  '',
   'Replies can take up to ' + CFG.pollMinutes + ' min (the bot checks in every few minutes).',
 ].join('\n');
 
@@ -40,7 +43,8 @@ const tz = () => Session.getScriptTimeZone();
 const fmt = (ms, pattern) => Utilities.formatDate(new Date(ms), tz(), pattern);
 const hhmm = ms => fmt(ms, 'HH:mm');
 const today = () => fmt(Date.now(), 'yyyy-MM-dd');
-const say = (text, extra) => tg('sendMessage', Object.assign({ chat_id: prop('CHAT_ID'), text: text }, extra || {}));
+const say = (text, extra) => tg('sendMessage', Object.assign({ chat_id: prop('CHAT_ID'), text: String(text).slice(0, 4000) }, extra || {}));
+const typing = () => tg('sendChatAction', { chat_id: prop('CHAT_ID'), action: 'typing' });
 
 function tg(method, body) {
   const res = UrlFetchApp.fetch('https://api.telegram.org/bot' + prop('BOT_TOKEN') + '/' + method, {
@@ -89,6 +93,11 @@ function runSchedule() {
   if (h >= CFG.firstHour && prop('SLEEP_ASK_DAY') !== day) {
     setProp('SLEEP_ASK_DAY', day);
     askSleep();
+  }
+  // Sunday 21:00: the analyst's weekly debrief (only once the AI is set up).
+  if (Number(fmt(Date.now(), 'u')) === 7 && h >= 21 && aiReady() && prop('DEBRIEF_DAY') !== day) {
+    setProp('DEBRIEF_DAY', day);
+    say(weeklyDebrief());
   }
 }
 

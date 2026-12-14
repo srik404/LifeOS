@@ -14,6 +14,8 @@ export interface Snapshot {
   run: { date: string; km: number; minutes: number; pace: number }[];
   meditation: { date: string; minutes: number; rating: number | null }[];
   weight: { date: string; kg: number }[];
+  aiReady?: boolean;
+  debrief?: { at: string; text: string } | null;
 }
 
 export interface Config { url: string; secret: string }
@@ -33,10 +35,10 @@ export class ApiError extends Error {
   constructor(public kind: 'auth' | 'network' | 'server', message: string) { super(message); }
 }
 
-export async function call<T = any>(cfg: Config, body: Record<string, unknown>): Promise<T> {
+export async function call<T = any>(cfg: Config, body: Record<string, unknown>, timeoutMs = 25000): Promise<T> {
   if (cfg.url === DEMO) return (await import('./demo')).demoCall(body) as T;
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 25000);
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   let res: Response;
   try {
     res = await fetch(cfg.url, { method: 'POST', body: JSON.stringify({ ...body, secret: cfg.secret }), signal: ctrl.signal });
@@ -57,3 +59,7 @@ export const fetchSnapshot = (cfg: Config, days = 30) =>
   call<{ ok: boolean; data?: Snapshot; error?: string }>(cfg, { action: 'snapshot', days });
 export const sendLog = (cfg: Config, type: LogType, text: string) =>
   call<{ ok: boolean; message?: string; error?: string }>(cfg, { action: 'log', type, text });
+
+// The analyst can take a minute or two (several AI steps on the server).
+export const ask = (cfg: Config, question: string, debrief = false) =>
+  call<{ ok: boolean; answer?: string; error?: string }>(cfg, { action: 'ask', question, debrief }, 240000);
