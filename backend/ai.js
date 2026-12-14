@@ -14,14 +14,20 @@ const AI_DEFAULT_URL = 'https://generativelanguage.googleapis.com/v1beta/openai/
 const AI_MAX_STEPS = 8;
 const AI_NOT_SET = '⚠️ The AI is not set up yet: add AI_API_KEY and AI_MODEL in the Life OS project\'s Script properties.';
 
-function aiReady() { return !!(prop('AI_API_KEY') && prop('AI_MODEL')); }
+function aiReady() { return !!(prop('AI_API_KEY') && aiModel()); }
+
+// 'Gemini 3.8 Flash', ' "models/gemini-3.8-flash" ' -> 'gemini-3.8-flash'
+function aiModel() {
+  return String(prop('AI_MODEL') || '').trim().replace(/^["'`]+|["'`]+$/g, '').trim()
+    .replace(/^models\//i, '').toLowerCase().replace(/\s+/g, '-');
+}
 
 function aiChat(messages, tools) {
-  const body = { model: prop('AI_MODEL'), messages: messages, temperature: 0.2 };
+  const body = { model: aiModel(), messages: messages, temperature: 0.2 };
   if (tools) body.tools = tools;
   const res = UrlFetchApp.fetch(prop('AI_BASE_URL') || AI_DEFAULT_URL, {
     method: 'post', contentType: 'application/json', muteHttpExceptions: true,
-    headers: { Authorization: 'Bearer ' + prop('AI_API_KEY') },
+    headers: { Authorization: 'Bearer ' + String(prop('AI_API_KEY')).trim() },
     payload: JSON.stringify(body),
   });
   const code = res.getResponseCode(), text = res.getContentText();

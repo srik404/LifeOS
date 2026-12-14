@@ -756,6 +756,15 @@ scenario('questions reach the analyst: /ask@Bot from the menu, and plain text en
   eq(w.aiCalls.length, 2, 'AI calls');
 });
 
+scenario('AI_MODEL is cleaned: spaces, quotes, models/ prefix, display name', () => {
+  ['gemini-3.8-flash', ' gemini-3.8-flash ', '"gemini-3.8-flash"', 'models/gemini-3.8-flash', 'Gemini 3.8 Flash'].forEach(v => {
+    const w = aiWorld(null, { AI_MODEL: v });
+    w.aiReplies.push(say('ok'));
+    w.say('/ask hi');
+    eq(w.aiCalls[0].body.model, 'gemini-3.8-flash', 'from ' + JSON.stringify(v));
+  });
+});
+
 scenario('API ask: needs the secret, returns the analyst answer', () => {
   const w = aiWorld();
   eq(w.api({ action: 'ask', question: 'x' }).error, 'unauthorized', 'no secret');
