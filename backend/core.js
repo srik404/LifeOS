@@ -28,7 +28,7 @@ const HELP = [
   '/med 15 4   (minutes, focus 1-5)',
   '/weight 68.5',
   '',
-  '/ask <question>   ask the analyst (or just send a question ending in ?)',
+  '/ask <question>   ask the analyst (or just send the question)',
   '/debrief   this week\'s debrief now (also sent Sundays 21:00)',
   '',
   'Replies can take up to ' + CFG.pollMinutes + ' min (the bot checks in every few minutes).',
@@ -140,6 +140,12 @@ function onTap(q) {
   if (p[0] === 'SL') return onSleepTap(q, p);
 }
 
+// 'how did I sleep this week', 'does running help my focus?', anything ending in '?'
+function isQuestion(text) {
+  const t = String(text).trim();
+  return /[a-z]/i.test(t) && (/\?$/.test(t) || /^(how|what|why|when|which|who|where|whats|what's|does|do|did|is|are|am|was|were|can|could|should|will|would|has|have|any|compare|show|tell|summari[sz]e|explain|analy[sz]e)\b/i.test(t));
+}
+
 function onText(text) {
   const cmd = text.split(/\s/)[0].toLowerCase().replace(/@\w+$/, '');   // '/ask@MyBot' from the command menu
   if (cmd === '/ping') return say('pong');
@@ -147,7 +153,7 @@ function onText(text) {
   const life = lifeCommand(cmd, text);
   if (life) return say(life);
   if (isSleepPair(text)) return say(logSleep(text, 'bot'));
-  if (cmd[0] !== '/' && /[a-z]/i.test(text) && /\?\s*$/.test(text)) { typing(); return say(askAnalyst(text)); }  // plain question
+  if (cmd[0] !== '/' && isQuestion(text)) { typing(); return say(askAnalyst(text)); }  // plain question
   say('Not sure what that is.\n\n' + HELP);
 }
 

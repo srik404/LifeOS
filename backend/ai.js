@@ -22,8 +22,40 @@ function aiModel() {
     .replace(/^models\//i, '').toLowerCase().replace(/\s+/g, '-');
 }
 
+// Models to try in order: AI_MODEL, then a lighter fallback when the first is busy.
+// AI_FALLBACK_MODEL overrides the fallback; 'none' turns it off. On Gemini it defaults to Flash-Lite.
+function aiModels() {
+  const fb = String(prop('AI_FALLBACK_MODEL') || '').trim();
+  const onGemini = !prop('AI_BASE_URL') || /generativelanguage\.googleapis/.test(prop('AI_BASE_URL'));
+  const second = fb.toLowerCase() === 'none' ? '' : (fb || (onGemini ? 'gemini-3.5-flash-lite' : ''));
+  return [aiModel()].concat(second && second !== aiModel() ? [second] : []);
+}
+
+let AI_ACTIVE = null;   // the model that answered last in this run; reset by runAnalyst
+const AI_RETRY_WAITS = [0, 3000, 8000];
+const AI_BUSY_CODES = [429, 500, 502, 503, 504];
+
+// One chat call. Busy errors (503 high demand, 429 rate limit) are retried with short waits,
+// then the fallback model is tried. Other errors (bad key, bad model name) fail at once.
 function aiChat(messages, tools) {
-  const body = { model: aiModel(), messages: messages, temperature: 0.2 };
+  const models = AI_ACTIVE ? [AI_ACTIVE] : aiModels();
+  let last = '';
+  for (let i = 0; i < models.length; i++) {
+    for (let a = 0; a < AI_RETRY_WAITS.length; a++) {
+      if (AI_RETRY_WAITS[a]) Utilities.sleep(AI_RETRY_WAITS[a]);
+      const r = aiFetch(models[i], messages, tools);
+      if (r.code === 200) { AI_ACTIVE = models[i]; return r.message; }
+      last = r.code + ': ' + r.text.slice(0, 160);
+      if (AI_BUSY_CODES.indexOf(r.code) < 0) throw new Error('AI service answered ' + last);
+    }
+  }
+  const e = new Error('AI service busy (' + last + ')');
+  e.busy = true;
+  throw e;
+}
+
+function aiFetch(model, messages, tools) {
+  const body = { model: model, messages: messages, temperature: 0.2 };
   if (tools) body.tools = tools;
   const res = UrlFetchApp.fetch(prop('AI_BASE_URL') || AI_DEFAULT_URL, {
     method: 'post', contentType: 'application/json', muteHttpExceptions: true,
@@ -31,10 +63,10 @@ function aiChat(messages, tools) {
     payload: JSON.stringify(body),
   });
   const code = res.getResponseCode(), text = res.getContentText();
-  if (code !== 200) throw new Error('AI service answered ' + code + ': ' + text.slice(0, 160));
+  if (code !== 200) return { code: code, text: text };
   const msg = (JSON.parse(text).choices || [])[0];
   if (!msg || !msg.message) throw new Error('AI service gave no answer');
-  return msg.message;
+  return { code: 200, message: msg.message };
 }
 
 function analystSystemPrompt() {
@@ -90,6 +122,7 @@ function runAnalyst(question) {
   const sources = [sys, question];
   const tools = toolSpecs();
   let corrected = false;
+  AI_ACTIVE = null;
   try {
     for (let step = 0; step < AI_MAX_STEPS; step++) {
       const m = aiChat(messages, tools);
@@ -119,6 +152,7 @@ function runAnalyst(question) {
     return '⚠️ The analysis took too many steps and was stopped. Try a narrower question.';
   } catch (e) {
     console.error(e);
+    if (e.busy) return '⚠️ The AI service is busy right now (tried ' + aiModels().join(' and ') + ', with retries). Please ask again in a few minutes.';
     return '⚠️ AI request failed: ' + String(e.message || e).slice(0, 200);
   }
 }

@@ -173,7 +173,7 @@ function makeWorld(nowStr, props) {
       const r = telegram(url.split('/').pop(), JSON.parse(o.payload));
       return { getResponseCode: () => 200, getContentText: () => JSON.stringify(r) };
     } },
-    Utilities: { formatDate, getUuid: () => 'aaaaaaaa-bbbb-cccc-dddd-' + String(++uuid).padStart(12, '0') },
+    Utilities: { formatDate, sleep: () => {}, getUuid: () => 'aaaaaaaa-bbbb-cccc-dddd-' + String(++uuid).padStart(12, '0') },
     Session: { getScriptTimeZone: () => 'Asia/Kolkata' },
     LockService: { getScriptLock: () => ({ tryLock: () => true, releaseLock() {} }) },
     ScriptApp: {
@@ -726,9 +726,11 @@ scenario('analyst: not set up, empty question, AI error and runaway loops all ge
   ok(/AI is not set up/.test(off.say('/ask anything')), 'no setup hint');
   const w = aiWorld();
   ok(/Ask about your own data/.test(w.say('/ask')), 'no examples for empty /ask');
-  w.aiReplies.push({ status: 429, text: 'quota' });
+  w.aiReplies.push({ status: 401, text: 'bad key' });
   const r = w.say('/ask hi');
-  ok(/AI request failed: AI service answered 429/.test(r) && !/k-secret/.test(r), 'reply: ' + r);
+  ok(/AI request failed: AI service answered 401/.test(r) && !/k-secret/.test(r), 'reply: ' + r);
+  eq(w.aiCalls.length, 1, 'retried a non-busy error');
+  w.aiCalls.length = 0;
   for (let i = 0; i < 9; i++) w.aiReplies.push(toolCall('daily_table', {}));
   ok(/too many steps/.test(w.say('/ask loop forever')), 'loop not stopped');
 });
@@ -763,6 +765,32 @@ scenario('AI_MODEL is cleaned: spaces, quotes, models/ prefix, display name', ()
     w.say('/ask hi');
     eq(w.aiCalls[0].body.model, 'gemini-3.8-flash', 'from ' + JSON.stringify(v));
   });
+});
+
+scenario('busy AI: retries, then falls back to Flash-Lite and keeps it for the rest of the answer', () => {
+  const w = aiWorld(null, { AI_MODEL: 'gemini-3.8-flash' });
+  w.aiReplies.push({ status: 503, text: 'high demand' }, { status: 503, text: 'high demand' }, { status: 503, text: 'high demand' });
+  w.aiReplies.push(toolCall('daily_table', {}), say('Fine.'));
+  eq(w.say('/ask hi'), 'Fine.', 'answer');
+  eq(w.aiCalls.map(c => c.body.model).join(','), 'gemini-3.8-flash,gemini-3.8-flash,gemini-3.8-flash,gemini-3.5-flash-lite,gemini-3.5-flash-lite', 'models tried');
+  const w2 = aiWorld(null, { AI_MODEL: 'gemini-3.8-flash' });
+  w2.aiReplies.push({ status: 503 }, say('Recovered.'));
+  eq(w2.say('/ask hi'), 'Recovered.', 'one retry was enough');
+  const w3 = aiWorld(null, { AI_MODEL: 'gemini-3.8-flash' });
+  for (let i = 0; i < 6; i++) w3.aiReplies.push({ status: 503, text: 'high demand' });
+  ok(/busy right now \(tried gemini-3\.8-flash and gemini-3\.5-flash-lite/.test(w3.say('/ask hi')), 'no friendly busy message');
+  const w4 = aiWorld(null, { AI_MODEL: 'gemini-3.8-flash', AI_FALLBACK_MODEL: 'none' });
+  for (let i = 0; i < 3; i++) w4.aiReplies.push({ status: 503 });
+  w4.say('/ask hi'); eq(w4.aiCalls.length, 3, 'fallback used despite none');
+});
+
+scenario('plain questions without ? are recognised by their first word', () => {
+  const w = aiWorld();
+  w.aiReplies.push(say('A1'), say('A2'));
+  eq(w.say('how did I sleep this week'), 'A1', 'how');
+  eq(w.say('Does running help my focus'), 'A2', 'does');
+  ok(/Not sure/.test(w.say('pizza tonight')), 'non-question sent to AI');
+  ok(/Sleep/.test(w.say('23:40 6:50')), 'sleep pair broken');
 });
 
 scenario('API ask: needs the secret, returns the analyst answer', () => {
