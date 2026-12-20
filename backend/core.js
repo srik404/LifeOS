@@ -77,8 +77,10 @@ function poll() {
   const lock = LockService.getScriptLock();
   if (!lock.tryLock(5000)) return;  // the previous run is still busy: skip, never double-log
   try {
+    AI_RAN = false;
     runSchedule();
     readTelegram();
+    if (aiReady()) continueAiJob();   // an analysis that was cut off or paused
   } catch (err) {
     console.error(err);
   } finally {

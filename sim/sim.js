@@ -154,6 +154,11 @@ function makeWorld(nowStr, props) {
     Date: FakeDate, console: { log: s => w.logs.push(String(s)), error: e => w.errors.push(String(e)) },
     JSON, Math, Object, Number, String, RegExp, Array,
     PropertiesService: { getScriptProperties: () => store },
+    CacheService: { getScriptCache: () => ({
+      get: k => (k in w.cache ? w.cache[k] : null),
+      put: (k, v) => { if (String(v).length > 100000) throw new Error('Argument too large'); w.cache[k] = String(v); },
+      remove: k => { delete w.cache[k]; },
+    }) },
     SpreadsheetApp,
     ContentService: {
       MimeType: { JSON: 'json' },
@@ -183,7 +188,7 @@ function makeWorld(nowStr, props) {
       newTrigger: fn => ({ timeBased: () => ({ everyMinutes: n => ({ create: () => { w.triggers.push({ fn: fn, every: n }); } }) }) }),
     },
   };
-  w.errors = []; w.triggers = []; w.aiCalls = []; w.aiReplies = [];
+  w.errors = []; w.triggers = []; w.aiCalls = []; w.aiReplies = []; w.cache = {};
   vm.createContext(ctx);
   SOURCES.forEach(s => vm.runInContext(s.code, ctx, { filename: s.name }));
 
@@ -716,7 +721,7 @@ scenario('number check: an invented number triggers one correction; if it stays,
   w.aiReplies.push(say('After 7+ h nights: 3.33 h of Flow vs 1.67 h after shorter nights (3 days each).'));
   const r = w.say('/ask sleep vs flow');
   ok(/3\.33/.test(r) && !/4\.7/.test(r) && !/Not traced/.test(r), 'reply: ' + r);
-  ok(/do not appear in any tool result: 4\.7/.test(JSON.stringify(w.aiCalls[2].body.messages)), 'no correction request');
+  ok(/do not appear in the data or any tool result: 4\.7/.test(JSON.stringify(w.aiCalls[2].body.messages)), 'no correction request');
   const w2 = aiWorld();
   w2.aiReplies.push(say('You slept 58.5 hours this week.'), say('You slept 58.5 hours this week.'));
   ok(/⚠️ Not traced to your data: 58\.5/.test(w2.say('/ask how much did I sleep?')), 'unflagged invented number');
@@ -779,33 +784,67 @@ scenario('busy AI: retries, then falls back to Flash-Lite and keeps it for the r
   eq(w2.say('/ask hi'), 'Recovered.', 'one retry was enough');
   const w3 = aiWorld(null, { AI_MODEL: 'gemini-3.8-flash' });
   for (let i = 0; i < 6; i++) w3.aiReplies.push({ status: 503, text: 'high demand' });
-  ok(/busy right now \(tried gemini-3\.8-flash and gemini-3\.5-flash-lite/.test(w3.say('/ask hi')), 'no friendly busy message');
+  const b = w3.api({ secret: w3.props.API_SECRET, action: 'ask', question: 'hi' });
+  ok(/busy right now \(tried gemini-3\.8-flash and gemini-3\.5-flash-lite/.test(b.answer), 'no friendly busy message: ' + b.answer);
+  const w5 = aiWorld(null, { AI_MODEL: 'gemini-3.8-flash' });
+  for (let i = 0; i < 6; i++) w5.aiReplies.push({ status: 503 });
+  ok(/^⏳/.test(w5.say('/ask hi')) && w5.cache.AI_JOB, 'bot did not keep the busy job for later');
   const w4 = aiWorld(null, { AI_MODEL: 'gemini-3.8-flash', AI_FALLBACK_MODEL: 'none' });
   for (let i = 0; i < 3; i++) w4.aiReplies.push({ status: 503 });
   w4.say('/ask hi'); eq(w4.aiCalls.length, 3, 'fallback used despite none');
 });
 
-scenario('slow AI: stops before the 6-minute limit and still replies', () => {
+scenario('slow AI in the bot: says it is still working, then a later poll sends the answer', () => {
   const w = aiWorld('2026-12-08 10:00');
   let min = 0;
-  const slowTool = () => { min += 1; w.setNow('2026-12-08 10:0' + min); return toolCall('daily_table', {}); };   // each call takes a minute
+  const slowTool = () => { min += 1; w.setNow('2026-12-08 10:0' + min); return toolCall('correlate', { x: 'sleep_h', y: 'flow_h' }); };   // each call takes a minute
   for (let i = 0; i < 3; i++) w.aiReplies.push(slowTool);
-  w.aiReplies.push(say('Sleep was steady.'));
   const r = w.say('/ask hi');
-  eq(r, 'Sleep was steady.', 'answered with the data it had');
-  const last = w.aiCalls[w.aiCalls.length - 1].body;
-  eq(last.tool_choice, 'none', 'final call still allowed tools');
-  ok(/Time is nearly up/.test(JSON.stringify(last.messages)), 'no wrap-up instruction');
-  ok(w.aiCalls.length <= 4, 'kept calling after the budget: ' + w.aiCalls.length);
+  ok(/^⏳ The AI service is slow/.test(r) && !/\n/.test(r.split('20 min).')[1] || ''), 'reply: ' + r);
+  eq(w.aiCalls.length, 3, 'calls in the first run (no new call after 2.5 min)');
+  ok(w.cache.AI_JOB, 'job not saved');
+  w.aiReplies.push(say('Sleep was steady.'));
+  w.setNow('2026-12-08 10:10');
+  const later = w.replies(w.poll());
+  ok(has(later, /^Sleep was steady\.$/), 'answer not sent later: ' + later);
+  ok(!w.cache.AI_JOB, 'job not cleared');
+  ok(/"tool_call_id"/.test(JSON.stringify(w.aiCalls[3].body.messages)), 'resumed without earlier tool results');
   eq(w.aiCalls[0].body.reasoning_effort, 'low', 'thinking level');
 });
 
-scenario('slow AI with no data yet: explains with timings instead of going silent', () => {
+scenario('a run cut off mid-call resumes from the saved step; after 4 runs it gives up and says why', () => {
+  const w = aiWorld('2026-12-08 10:00');
+  let saved = null;   // what the cache holds while the AI call is in flight = what a killed run leaves behind
+  w.aiReplies.push(() => { saved = w.cache.AI_JOB; return say('lost answer'); });
+  w.say('/ask how did I sleep?');
+  ok(saved && JSON.parse(saved).q === 'how did I sleep?', 'job not saved before the call');
+  w.cache.AI_JOB = saved;                                  // the run was killed during that call
+  w.aiReplies.push(say('You slept well.'));
+  w.setNow('2026-12-08 10:05');
+  ok(has(w.replies(w.poll()), /^You slept well\.$/), 'not resumed');
   const w2 = aiWorld('2026-12-08 10:00');
-  let n = 0;
-  for (let i = 0; i < 6; i++) w2.aiReplies.push(() => { n++; w2.setNow('2026-12-08 10:0' + n); return { status: 503 }; });
-  const r = w2.say('/ask hi');
-  ok(/too slow \(\d AI calls?: /.test(r), 'reply: ' + r);
+  w2.cache.AI_JOB = JSON.stringify(Object.assign(w2.ctx.newJob('how did I sleep?', 'ask'), { runs: 4, log: [{ what: 'gemini', ms: 97000, code: 200 }] }));
+  const gaveUp = w2.replies(w2.poll()).join('\n');
+  ok(/gave up on "how did I sleep\?".*1 AI call: 97s/.test(gaveUp), 'reply: ' + gaveUp);
+  ok(!w2.cache.AI_JOB, 'job kept after giving up');
+});
+
+scenario('the last 30 days go with the question, so simple questions need one AI call', () => {
+  const w = aiWorld('2026-12-08 10:00');
+  w.aiReplies.push(say('Lifting volume on Dec 3 was 2640.'));
+  eq(w.say('/ask how much did I lift?'), 'Lifting volume on Dec 3 was 2640.', 'answer flagged or changed');
+  eq(w.aiCalls.length, 1, 'calls');
+  const user = w.aiCalls[0].body.messages[1].content;
+  ok(/daily_table/.test(user) && /"lift_volume":2640/.test(user) && /Question: how much did I lift\?/.test(user), 'data not sent');
+  ok(!/"run_km":0/.test(user), 'zero fields not dropped');
+});
+
+scenario('website ask and debrief still answer in one run', () => {
+  const w = aiWorld('2026-12-13 21:05');
+  w.aiReplies.push(say('Good week.'));
+  const a = w.api({ secret: w.props.API_SECRET, action: 'ask', question: 'x', debrief: true });
+  ok(a.ok && /^📋 Weekly debrief\n\nGood week\.$/.test(a.answer), JSON.stringify(a));
+  ok(/Good week/.test(JSON.parse(w.props.LAST_DEBRIEF).text), 'debrief not stored');
 });
 
 scenario('a model that rejects reasoning_effort is retried without it', () => {

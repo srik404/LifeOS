@@ -31,7 +31,7 @@ function doPost(e) {
         const q = String(req.question || '').trim();
         if (!q) return out_({ ok: false, error: 'empty question' });
         if (!aiReady()) return out_({ ok: false, error: 'AI not set up (AI_API_KEY, AI_MODEL)' });
-        const answer = req.debrief ? weeklyDebrief() : runAnalyst(q.slice(0, 1000));
+        const answer = req.debrief ? weeklyDebriefNow() : runAnalyst(q.slice(0, 1000));
         return out_({ ok: answer.indexOf('⚠️') !== 0, answer: answer });
       }
       case 'log': {

@@ -140,32 +140,49 @@ function untracedNumbers(answer, sources) {
 }
 
 // Runs the loop. Returns the answer text (never throws for AI-side problems).
-function runAnalyst(question) {
-  if (!aiReady()) return AI_NOT_SET;
+// ---------- the analysis job ----------
+// A job holds the whole conversation, so it can be saved between steps and carried on by the next
+// poll if Apps Script stops a run (6 min limit) while waiting on a slow AI call.
+
+function newJob(question, kind) {
   const sys = analystSystemPrompt();
-  const messages = [{ role: 'system', content: sys }, { role: 'user', content: question }];
-  const sources = [sys, question];
-  const tools = toolSpecs();
-  let corrected = false;
-  AI_ACTIVE = null;
-  AI_STARTED = Date.now();
-  AI_LOG = [];
-  let haveData = false, wrapUp = false;
+  let data = '';
   try {
-    for (let step = 0; step < AI_MAX_STEPS + 1; step++) {
-      // Low on time (or steps) with data in hand: ask for the answer now, no more tools.
-      if (haveData && !wrapUp && (aiTimeLeft() < 80000 || step >= AI_MAX_STEPS - 1)) {
-        wrapUp = true;
-        messages.push({ role: 'user', content: 'Time is nearly up. Answer now using only the tool results above. Do not call more tools.' });
+    const t = runTool('daily_table', {});
+    t.rows = (t.rows || []).map(r => { const o = {}; Object.keys(r).forEach(k => { if (r[k] !== null && r[k] !== 0) o[k] = r[k]; }); return o; });
+    data = JSON.stringify(t);
+  } catch (e) { data = ''; }
+  const user = (data ? 'My daily_table for the last 30 days is already loaded (fields left out = not logged or 0):\n' + data
+    + '\n\nUse it directly. Call tools only for something it does not cover (longer ranges, correlations, group'
+    + ' comparisons, calendar blocks, raw rows).\n\nQuestion: ' : '') + question;
+  return { q: question, kind: kind || 'ask', messages: [{ role: 'system', content: sys }, { role: 'user', content: user }],
+    sources: [sys, user], corrected: false, haveData: !!data, wrapUp: false, step: 0, runs: 0, model: null, log: [], notified: false };
+}
+
+// Advances a job. resumable: pause (return {paused}) when time runs low or the AI is busy, so
+// the next poll can carry on; otherwise wrap up within this run. save(job) runs before each AI call.
+function advanceJob(job, resumable, save) {
+  const tools = toolSpecs();
+  AI_ACTIVE = job.model;
+  AI_STARTED = Date.now();
+  AI_LOG = job.log;
+  try {
+    for (; job.step < AI_MAX_STEPS + 1; job.step++) {
+      if (job.haveData && !job.wrapUp && (job.step >= AI_MAX_STEPS - 1 || (!resumable && aiTimeLeft() < 80000))) {
+        job.wrapUp = true;
+        job.messages.push({ role: 'user', content: 'Time is nearly up. Answer now using only the data above. Do not call more tools.' });
       }
-      if (step === AI_MAX_STEPS) break;
-      const m = aiChat(messages, tools, wrapUp ? 'none' : null);
-      if (m.tool_calls && m.tool_calls.length && wrapUp) {   // ignored the wrap-up request
-        if (aiTimeLeft() < 80000) throw aiOutOfTime();
+      if (job.step === AI_MAX_STEPS) break;
+      if (resumable && Date.now() - AI_STARTED > AI_RESUME_AFTER_MS) { save(job); return { paused: true }; }
+      if (save) save(job);
+      const m = aiChat(job.messages, tools, job.wrapUp ? 'none' : null);
+      job.model = AI_ACTIVE;
+      if (m.tool_calls && m.tool_calls.length && job.wrapUp) {   // ignored the wrap-up request
+        if (!resumable && aiTimeLeft() < 80000) throw aiOutOfTime();
         break;
       }
       if (m.tool_calls && m.tool_calls.length) {
-        messages.push({ role: 'assistant', content: m.content || '', tool_calls: m.tool_calls });
+        job.messages.push({ role: 'assistant', content: m.content || '', tool_calls: m.tool_calls });
         m.tool_calls.forEach(c => {
           let args = {};
           try { args = JSON.parse((c.function && c.function.arguments) || '{}'); } catch (e) { args = {}; }
@@ -173,31 +190,87 @@ function runAnalyst(question) {
           const out = JSON.stringify(runTool(c.function && c.function.name, args));
           AI_LOG.push({ what: 'tool ' + (c.function && c.function.name), ms: Date.now() - t0 });
           console.log('tool ' + (c.function && c.function.name) + ' in ' + (Date.now() - t0) + ' ms');
-          haveData = true;
-          sources.push(out);
-          messages.push({ role: 'tool', tool_call_id: c.id, content: out.slice(0, 20000) });
+          job.haveData = true;
+          job.sources.push(out);
+          job.messages.push({ role: 'tool', tool_call_id: c.id, content: out.slice(0, resumable ? 8000 : 20000) });
         });
         continue;
       }
       const answer = String(m.content || '').trim();
-      if (!answer) return '⚠️ The AI returned an empty answer. Try asking again.';
-      const bad = untracedNumbers(answer, sources);
-      if (bad.length && !corrected && !wrapUp && aiTimeLeft() > 80000) {             // one chance to fix it with real numbers
-        corrected = true;
-        messages.push({ role: 'assistant', content: answer });
-        messages.push({ role: 'user', content: 'These numbers in your answer do not appear in any tool result: '
+      if (!answer) return { answer: '⚠️ The AI returned an empty answer. Try asking again.' };
+      const bad = untracedNumbers(answer, job.sources);
+      if (bad.length && !job.corrected && !job.wrapUp && (resumable || aiTimeLeft() > 80000)) {   // one chance to fix it
+        job.corrected = true;
+        job.messages.push({ role: 'assistant', content: answer });
+        job.messages.push({ role: 'user', content: 'These numbers in your answer do not appear in the data or any tool result: '
           + bad.join(', ') + '. Get them from a tool (or drop them), then give the corrected answer only.' });
         continue;
       }
-      return answer + (bad.length ? '\n\n⚠️ Not traced to your data: ' + bad.join(', ') : '');
+      return { answer: answer + (bad.length ? '\n\n⚠️ Not traced to your data: ' + bad.join(', ') : '') };
     }
-    return '⚠️ The analysis took too many steps and was stopped. Try a narrower question.';
+    return { answer: '⚠️ The analysis took too many steps and was stopped. Try asking again.' };
   } catch (e) {
     console.error(e);
-    if (e.slow) return '⚠️ No answer this time: the AI service was too slow (' + aiTimings() + '). Apps Script allows a few minutes per run, and this did not fit. Ask again later; if it keeps happening, tell Claude these timings.';
-    if (e.busy) return '⚠️ The AI service is busy right now (tried ' + aiModels().join(' and ') + ', with retries). Please ask again in a few minutes.';
-    return '⚠️ AI request failed: ' + String(e.message || e).slice(0, 200);
+    if (resumable && (e.busy || e.slow)) { save(job); return { paused: true }; }
+    if (e.slow) return { answer: '⚠️ No answer this time: the AI service was too slow (' + aiTimings() + ').' };
+    if (e.busy) return { answer: '⚠️ The AI service is busy right now (tried ' + aiModels().join(' and ') + ', with retries). Please ask again in a few minutes.' };
+    return { answer: '⚠️ AI request failed: ' + String(e.message || e).slice(0, 200) };
   }
+}
+
+// One-shot run in this execution (website, testAI): wraps up early instead of pausing.
+function runAnalyst(question) {
+  if (!aiReady()) return AI_NOT_SET;
+  return advanceJob(newJob(question, 'ask'), false, null).answer;
+}
+
+// ---------- bot jobs (saved in the script cache, carried on by poll) ----------
+const AI_RESUME_AFTER_MS = 150000;   // in a bot run, start no new AI call after 2.5 min: leave room for it
+const AI_MAX_RUNS = 4;               // about 20 minutes, then give up and say so
+const aiCache = () => CacheService.getScriptCache();
+function saveJob(job) {
+  try { aiCache().put('AI_JOB', JSON.stringify(job), 21600); }
+  catch (e) { console.error('could not save AI job: ' + e); }
+}
+function loadJob() { try { return JSON.parse(aiCache().get('AI_JOB') || 'null'); } catch (e) { return null; } }
+function clearJob() { aiCache().remove('AI_JOB'); }
+
+function finishText(job, answer) {
+  if (job.kind !== 'debrief') return answer;
+  if (answer.indexOf('⚠️') !== 0) setProp('LAST_DEBRIEF', JSON.stringify({ at: stamp(), text: answer }));
+  return '📋 Weekly debrief\n\n' + answer;
+}
+
+// Runs (or carries on) the bot's job. Returns the text to send now, or '' for nothing.
+let AI_RAN = false;   // a bot job already ran in this execution: don't start another round
+function runBotJob(job) {
+  AI_RAN = true;
+  job.runs++;
+  if (job.runs > AI_MAX_RUNS) {
+    clearJob();
+    AI_LOG = job.log;
+    return '⚠️ I gave up on "' + job.q.slice(0, 60) + '": the AI service stayed too slow (' + aiTimings() + ').'
+      + ' Try again later, or set AI_MODEL to gemini-3.5-flash-lite in Script properties (usually faster).';
+  }
+  const r = advanceJob(job, true, saveJob);
+  if (r.paused) {
+    if (job.notified) return '';
+    job.notified = true;
+    saveJob(job);
+    return '⏳ The AI service is slow right now. Still working on it: the answer will come in a later message (within about 20 min).';
+  }
+  clearJob();
+  return finishText(job, r.answer);
+}
+
+// Called by poll() after Telegram: carries on a saved job (paused, or cut off by the time limit).
+function continueAiJob() {
+  if (AI_RAN) return;
+  const job = loadJob();
+  if (!job) return;
+  typing();
+  const text = runBotJob(job);
+  if (text) say(text);
 }
 
 // '3 AI calls: 41s, 55s, 62s; tools 2s' (for slow-run messages and the log)
@@ -212,6 +285,7 @@ function aiTimings() {
 // It sends nothing to Telegram.
 function testAI() {
   console.log('Model: ' + aiModels().join(' then ') + ', thinking: ' + (aiReasoning() || 'service default'));
+  AI_LOG = [];
   const answer = runAnalyst('How did I sleep over the last 7 days?');
   console.log('Timings: ' + aiTimings());
   console.log('Answer: ' + answer);
@@ -222,22 +296,34 @@ function testAI() {
 const ASK_HELP = 'Ask about your own data, e.g.\n/ask does my sleep change my flow hours the next day?\n'
   + '/ask what usually comes before my Brain-killer blocks?\n/ask how has my training gone this month?';
 
+// Bot question: runs now; if the AI is slow, the job is saved and finished by later polls.
 function askAnalyst(question) {
   const q = String(question || '').trim();
   if (!q) return ASK_HELP;
   if (!aiReady()) return AI_NOT_SET;
-  return runAnalyst(q.slice(0, 1000));
+  if (loadJob()) return '⏳ Still working on your previous question. Ask this again once that answer arrives.';
+  return runBotJob(newJob(q.slice(0, 1000), 'ask'));
 }
 
-function weeklyDebrief() {
-  if (!aiReady()) return AI_NOT_SET;
+function debriefQuestion() {
   const end = today(), start = fmt(Date.now() - 6 * DAY, 'yyyy-MM-dd'), base = fmt(Date.now() - 27 * DAY, 'yyyy-MM-dd');
-  const text = runAnalyst('Write my weekly debrief for ' + start + ' to ' + end + ', compared with ' + base + ' to '
+  return 'Write my weekly debrief for ' + start + ' to ' + end + ', compared with ' + base + ' to '
     + fmt(Date.now() - 7 * DAY, 'yyyy-MM-dd') + '. Find the two or three most notable patterns yourself (sleep, training,'
     + ' meditation, and how they line up with Flow, Drainer and Brain-killer hours or timing). End with one thing worth'
-    + ' trying next week, as a suggestion. Under 200 words.');
-  if (text.indexOf('⚠️') !== 0) { setProp('LAST_DEBRIEF', JSON.stringify({ at: stamp(), text: text })); }
-  return '📋 Weekly debrief\n\n' + text;
+    + ' trying next week, as a suggestion. Under 200 words.';
+}
+
+// Bot / Sunday debrief: same job system as /ask.
+function weeklyDebrief() {
+  if (!aiReady()) return AI_NOT_SET;
+  if (loadJob()) return '⏳ Still working on your previous question. Try /debrief again once that answer arrives.';
+  return runBotJob(newJob(debriefQuestion(), 'debrief'));
+}
+
+// Website debrief: one run, answer in the response.
+function weeklyDebriefNow() {
+  if (!aiReady()) return AI_NOT_SET;
+  return finishText({ kind: 'debrief' }, runAnalyst(debriefQuestion()));
 }
 
 function lastDebrief() {
