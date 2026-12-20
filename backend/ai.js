@@ -32,6 +32,12 @@ function aiModels() {
 }
 
 let AI_ACTIVE = null;   // the model that answered last in this run; reset by runAnalyst
+// Apps Script stops a run at 6 min, and the question is already marked as handled by then,
+// so a run that is killed never replies. Stop starting AI calls well before that.
+const AI_TIME_BUDGET_MS = 210000;
+let AI_STARTED = 0;
+const aiTimeLeft = () => AI_TIME_BUDGET_MS - (Date.now() - AI_STARTED);
+function aiOutOfTime() { const e = new Error('AI ran out of time'); e.slow = true; return e; }
 const AI_RETRY_WAITS = [0, 3000, 8000];
 const AI_BUSY_CODES = [429, 500, 502, 503, 504];
 
@@ -42,6 +48,7 @@ function aiChat(messages, tools) {
   let last = '';
   for (let i = 0; i < models.length; i++) {
     for (let a = 0; a < AI_RETRY_WAITS.length; a++) {
+      if (aiTimeLeft() < AI_RETRY_WAITS[a] + 20000) throw aiOutOfTime();
       if (AI_RETRY_WAITS[a]) Utilities.sleep(AI_RETRY_WAITS[a]);
       const r = aiFetch(models[i], messages, tools);
       if (r.code === 200) { AI_ACTIVE = models[i]; return r.message; }
@@ -123,6 +130,7 @@ function runAnalyst(question) {
   const tools = toolSpecs();
   let corrected = false;
   AI_ACTIVE = null;
+  AI_STARTED = Date.now();
   try {
     for (let step = 0; step < AI_MAX_STEPS; step++) {
       const m = aiChat(messages, tools);
@@ -152,6 +160,7 @@ function runAnalyst(question) {
     return '⚠️ The analysis took too many steps and was stopped. Try a narrower question.';
   } catch (e) {
     console.error(e);
+    if (e.slow) return '⚠️ The AI service is slow right now, so I stopped before running out of time. Please ask again in a few minutes, or ask something narrower.';
     if (e.busy) return '⚠️ The AI service is busy right now (tried ' + aiModels().join(' and ') + ', with retries). Please ask again in a few minutes.';
     return '⚠️ AI request failed: ' + String(e.message || e).slice(0, 200);
   }

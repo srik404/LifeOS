@@ -784,6 +784,16 @@ scenario('busy AI: retries, then falls back to Flash-Lite and keeps it for the r
   w4.say('/ask hi'); eq(w4.aiCalls.length, 3, 'fallback used despite none');
 });
 
+scenario('slow AI: stops before the 6-minute limit and still replies', () => {
+  const w = aiWorld('2026-12-08 10:00');
+  let min = 0;
+  const slowTool = () => { min += 1; w.setNow('2026-12-08 10:0' + min); return toolCall('daily_table', {}); };   // each call takes a minute
+  for (let i = 0; i < 8; i++) w.aiReplies.push(slowTool);
+  const r = w.say('/ask hi');
+  ok(/slow right now/.test(r), 'reply: ' + r);
+  ok(w.aiCalls.length <= 4, 'kept calling after the budget: ' + w.aiCalls.length);
+});
+
 scenario('plain questions without ? are recognised by their first word', () => {
   const w = aiWorld();
   w.aiReplies.push(say('A1'), say('A2'));
