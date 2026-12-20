@@ -164,10 +164,11 @@ function makeWorld(nowStr, props) {
       if (/chat\/completions/.test(url)) {           // fake AI service: scenarios script its replies
         const body = JSON.parse(o.payload);
         w.aiCalls.push({ url, auth: o.headers && o.headers.Authorization, body });
-        const next = w.aiReplies.shift();
-        if (!next) return { getResponseCode: () => 500, getContentText: () => 'no scripted reply' };
+        const scripted = w.aiReplies.shift();
+        if (!scripted) return { getResponseCode: () => 500, getContentText: () => 'no scripted reply' };
+        const next = typeof scripted === 'function' ? scripted(body) : scripted;
         if (next.status) return { getResponseCode: () => next.status, getContentText: () => next.text || '' };
-        const message = typeof next === 'function' ? next(body) : next;
+        const message = next;
         return { getResponseCode: () => 200, getContentText: () => JSON.stringify({ choices: [{ message }] }) };
       }
       const r = telegram(url.split('/').pop(), JSON.parse(o.payload));
@@ -788,10 +789,30 @@ scenario('slow AI: stops before the 6-minute limit and still replies', () => {
   const w = aiWorld('2026-12-08 10:00');
   let min = 0;
   const slowTool = () => { min += 1; w.setNow('2026-12-08 10:0' + min); return toolCall('daily_table', {}); };   // each call takes a minute
-  for (let i = 0; i < 8; i++) w.aiReplies.push(slowTool);
+  for (let i = 0; i < 3; i++) w.aiReplies.push(slowTool);
+  w.aiReplies.push(say('Sleep was steady.'));
   const r = w.say('/ask hi');
-  ok(/slow right now/.test(r), 'reply: ' + r);
+  eq(r, 'Sleep was steady.', 'answered with the data it had');
+  const last = w.aiCalls[w.aiCalls.length - 1].body;
+  eq(last.tool_choice, 'none', 'final call still allowed tools');
+  ok(/Time is nearly up/.test(JSON.stringify(last.messages)), 'no wrap-up instruction');
   ok(w.aiCalls.length <= 4, 'kept calling after the budget: ' + w.aiCalls.length);
+  eq(w.aiCalls[0].body.reasoning_effort, 'low', 'thinking level');
+});
+
+scenario('slow AI with no data yet: explains with timings instead of going silent', () => {
+  const w2 = aiWorld('2026-12-08 10:00');
+  let n = 0;
+  for (let i = 0; i < 6; i++) w2.aiReplies.push(() => { n++; w2.setNow('2026-12-08 10:0' + n); return { status: 503 }; });
+  const r = w2.say('/ask hi');
+  ok(/too slow \(\d AI calls?: /.test(r), 'reply: ' + r);
+});
+
+scenario('a model that rejects reasoning_effort is retried without it', () => {
+  const w = aiWorld();
+  w.aiReplies.push({ status: 400, text: 'reasoning_effort is not supported' }, say('ok'));
+  eq(w.say('/ask hi'), 'ok', 'answer');
+  ok(w.aiCalls[0].body.reasoning_effort && !w.aiCalls[1].body.reasoning_effort, 'not retried without it');
 });
 
 scenario('plain questions without ? are recognised by their first word', () => {

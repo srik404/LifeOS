@@ -43,14 +43,14 @@ const AI_BUSY_CODES = [429, 500, 502, 503, 504];
 
 // One chat call. Busy errors (503 high demand, 429 rate limit) are retried with short waits,
 // then the fallback model is tried. Other errors (bad key, bad model name) fail at once.
-function aiChat(messages, tools) {
+function aiChat(messages, tools, toolChoice) {
   const models = AI_ACTIVE ? [AI_ACTIVE] : aiModels();
   let last = '';
   for (let i = 0; i < models.length; i++) {
     for (let a = 0; a < AI_RETRY_WAITS.length; a++) {
       if (aiTimeLeft() < AI_RETRY_WAITS[a] + 20000) throw aiOutOfTime();
       if (AI_RETRY_WAITS[a]) Utilities.sleep(AI_RETRY_WAITS[a]);
-      const r = aiFetch(models[i], messages, tools);
+      const r = aiFetch(models[i], messages, tools, toolChoice);
       if (r.code === 200) { AI_ACTIVE = models[i]; return r.message; }
       last = r.code + ': ' + r.text.slice(0, 160);
       if (AI_BUSY_CODES.indexOf(r.code) < 0) throw new Error('AI service answered ' + last);
@@ -61,15 +61,33 @@ function aiChat(messages, tools) {
   throw e;
 }
 
-function aiFetch(model, messages, tools) {
+// Thinking level: Gemini 3+ always thinks, and its default level can take a long time per call.
+// AI_REASONING: minimal | low (default) | medium | high, or 'default' to send nothing.
+function aiReasoning() {
+  const v = String(prop('AI_REASONING') || 'low').trim().toLowerCase();
+  return v === 'default' ? '' : v;
+}
+let AI_NO_REASONING = false;   // set if the service rejects reasoning_effort
+let AI_LOG = [];               // per-call timings for this run: {what, ms, code}
+
+function aiFetch(model, messages, tools, toolChoice) {
   const body = { model: model, messages: messages, temperature: 0.2 };
   if (tools) body.tools = tools;
+  if (tools && toolChoice) body.tool_choice = toolChoice;
+  if (aiReasoning() && !AI_NO_REASONING) body.reasoning_effort = aiReasoning();
+  const t0 = Date.now();
   const res = UrlFetchApp.fetch(prop('AI_BASE_URL') || AI_DEFAULT_URL, {
     method: 'post', contentType: 'application/json', muteHttpExceptions: true,
     headers: { Authorization: 'Bearer ' + String(prop('AI_API_KEY')).trim() },
     payload: JSON.stringify(body),
   });
   const code = res.getResponseCode(), text = res.getContentText();
+  AI_LOG.push({ what: model, ms: Date.now() - t0, code: code });
+  console.log('AI call ' + model + ' -> ' + code + ' in ' + (Date.now() - t0) + ' ms');
+  if (code === 400 && body.reasoning_effort && /reasoning/i.test(text)) {   // this model takes no thinking level
+    AI_NO_REASONING = true;
+    return aiFetch(model, messages, tools, toolChoice);
+  }
   if (code !== 200) return { code: code, text: text };
   const msg = (JSON.parse(text).choices || [])[0];
   if (!msg || !msg.message) throw new Error('AI service gave no answer');
@@ -131,15 +149,31 @@ function runAnalyst(question) {
   let corrected = false;
   AI_ACTIVE = null;
   AI_STARTED = Date.now();
+  AI_LOG = [];
+  let haveData = false, wrapUp = false;
   try {
-    for (let step = 0; step < AI_MAX_STEPS; step++) {
-      const m = aiChat(messages, tools);
+    for (let step = 0; step < AI_MAX_STEPS + 1; step++) {
+      // Low on time (or steps) with data in hand: ask for the answer now, no more tools.
+      if (haveData && !wrapUp && (aiTimeLeft() < 80000 || step >= AI_MAX_STEPS - 1)) {
+        wrapUp = true;
+        messages.push({ role: 'user', content: 'Time is nearly up. Answer now using only the tool results above. Do not call more tools.' });
+      }
+      if (step === AI_MAX_STEPS) break;
+      const m = aiChat(messages, tools, wrapUp ? 'none' : null);
+      if (m.tool_calls && m.tool_calls.length && wrapUp) {   // ignored the wrap-up request
+        if (aiTimeLeft() < 80000) throw aiOutOfTime();
+        break;
+      }
       if (m.tool_calls && m.tool_calls.length) {
         messages.push({ role: 'assistant', content: m.content || '', tool_calls: m.tool_calls });
         m.tool_calls.forEach(c => {
           let args = {};
           try { args = JSON.parse((c.function && c.function.arguments) || '{}'); } catch (e) { args = {}; }
+          const t0 = Date.now();
           const out = JSON.stringify(runTool(c.function && c.function.name, args));
+          AI_LOG.push({ what: 'tool ' + (c.function && c.function.name), ms: Date.now() - t0 });
+          console.log('tool ' + (c.function && c.function.name) + ' in ' + (Date.now() - t0) + ' ms');
+          haveData = true;
           sources.push(out);
           messages.push({ role: 'tool', tool_call_id: c.id, content: out.slice(0, 20000) });
         });
@@ -148,7 +182,7 @@ function runAnalyst(question) {
       const answer = String(m.content || '').trim();
       if (!answer) return '⚠️ The AI returned an empty answer. Try asking again.';
       const bad = untracedNumbers(answer, sources);
-      if (bad.length && !corrected) {             // one chance to fix it with real numbers
+      if (bad.length && !corrected && !wrapUp && aiTimeLeft() > 80000) {             // one chance to fix it with real numbers
         corrected = true;
         messages.push({ role: 'assistant', content: answer });
         messages.push({ role: 'user', content: 'These numbers in your answer do not appear in any tool result: '
@@ -160,10 +194,27 @@ function runAnalyst(question) {
     return '⚠️ The analysis took too many steps and was stopped. Try a narrower question.';
   } catch (e) {
     console.error(e);
-    if (e.slow) return '⚠️ The AI service is slow right now, so I stopped before running out of time. Please ask again in a few minutes, or ask something narrower.';
+    if (e.slow) return '⚠️ No answer this time: the AI service was too slow (' + aiTimings() + '). Apps Script allows a few minutes per run, and this did not fit. Ask again later; if it keeps happening, tell Claude these timings.';
     if (e.busy) return '⚠️ The AI service is busy right now (tried ' + aiModels().join(' and ') + ', with retries). Please ask again in a few minutes.';
     return '⚠️ AI request failed: ' + String(e.message || e).slice(0, 200);
   }
+}
+
+// '3 AI calls: 41s, 55s, 62s; tools 2s' (for slow-run messages and the log)
+function aiTimings() {
+  const ai = AI_LOG.filter(x => x.code !== undefined), tools = AI_LOG.filter(x => x.code === undefined);
+  const sec = ms => Math.round(ms / 1000) + 's';
+  return ai.length + ' AI call' + (ai.length === 1 ? '' : 's') + ': ' + ai.map(x => sec(x.ms) + (x.code !== 200 ? ' (' + x.code + ')' : '')).join(', ')
+    + '; tools ' + sec(tools.reduce((a, x) => a + x.ms, 0));
+}
+
+// Run from the Apps Script editor: one real question, with timings in the Execution log.
+// It sends nothing to Telegram.
+function testAI() {
+  console.log('Model: ' + aiModels().join(' then ') + ', thinking: ' + (aiReasoning() || 'service default'));
+  const answer = runAnalyst('How did I sleep over the last 7 days?');
+  console.log('Timings: ' + aiTimings());
+  console.log('Answer: ' + answer);
 }
 
 // ---------- uses ----------
