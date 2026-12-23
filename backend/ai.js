@@ -154,7 +154,7 @@ function newJob(question, kind) {
     t.rows = t.rows.map(r => { const o = {}; Object.keys(r).forEach(k => { if (r[k] !== null && r[k] !== 0) o[k] = r[k]; }); return o; });
     data = JSON.stringify(t);
   } catch (e) { console.error(e); data = ''; }
-  const user = (data ? 'My daily_table for the last 30 days is already loaded (fields left out = not logged or 0):\n' + data
+  const user = (data ? 'My daily_table for the last 30 days is already loaded (field left out = 0 or unknown: lifting, runs and meditation are unknown before their logging_since date and 0 = not done from then on):\n' + data
     + '\n\nUse it directly. Call tools only for something it does not cover (longer ranges, correlations, group'
     + ' comparisons, calendar blocks, raw rows).\n\nQuestion: ' : '') + question;
   return { q: question, kind: kind || 'ask', messages: [{ role: 'system', content: sys }, { role: 'user', content: user }],

@@ -676,7 +676,11 @@ scenario('daily_table: merges sheets and calendar; plans skipped; blocks split a
   eq(d('2026-12-03').flow_h, 2, 'flow (plan block skipped)'); eq(d('2026-12-03').logged_h, 2, 'logged hours');
   eq(d('2026-12-04').brainkiller_h, 1, 'K before midnight'); eq(d('2026-12-05').brainkiller_h, 1, 'K after midnight');
   eq(d('2026-12-01').flow_h, null, 'no calendar that day = null');
-  eq(d('2026-12-07').sleep_h, null, 'no sleep logged = null'); eq(d('2026-12-07').run_km, 0, 'no run = 0');
+  eq(d('2026-12-07').sleep_h, null, 'no sleep logged = null'); eq(d('2026-12-07').run_km, null, 'runs never logged = unknown');
+  eq(d('2026-12-02').lift_volume, null, 'before the first lift = unknown'); eq(d('2026-12-04').lift_volume, 0, 'after the first lift = not done');
+  eq(t.logging_since.Workout, '2026-12-03', 'first lift date'); eq(t.logging_since.Run, null, 'no runs yet');
+  eq(t.summary.lift_volume.n, 5, 'average covers only days since the first lift'); eq(t.summary.lift_volume.mean, 528, 'average lift');
+  eq(w.ctx.runTool('daily_table', { from: '2026-12-05', to: '2026-12-07' }).rows[0].lift_volume, 0, 'first lift before the range = not done');
   eq(d('2026-12-01').bed_h, 23, 'bed hour');
 });
 

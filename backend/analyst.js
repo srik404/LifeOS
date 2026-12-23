@@ -13,8 +13,8 @@ const TIER_NAMES = ['flow', 'shallow', 'fixed', 'timepass', 'drainer', 'brainkil
 
 const METRICS = {
   sleep_h: 'hours slept, night ending that morning', bed_h: 'bedtime of the night ending that morning, as clock hour (00:30 = 24.5); the bedtime after a day\'s wake_h is bed_h at lag 1',
-  wake_h: 'wake time as clock hour', lift_volume: 'kg x reps x sets total (0 = none logged)',
-  lift_sets: 'sets logged', run_km: 'km run (0 = none logged)', med_min: 'meditation minutes (0 = none logged)',
+  wake_h: 'wake time as clock hour', lift_volume: 'kg x reps x sets total (0 = not done)',
+  lift_sets: 'sets logged', run_km: 'km run (0 = not done)', med_min: 'meditation minutes (0 = not done)',
   med_focus: 'mean meditation focus 1-5', weight_kg: 'body weight',
   flow_h: 'calendar Flow hours', shallow_h: 'Shallow hours', fixed_h: 'Fixed hours', timepass_h: 'Time-pass hours',
   drainer_h: 'Drainer hours', brainkiller_h: 'Brain-killer hours', recovery_h: 'Recovery hours',
@@ -82,29 +82,38 @@ function calendarBlocks(rg) {
   return out.sort((a, b) => (a.date + a.start < b.date + b.start ? -1 : 1));
 }
 
-// { rows, calendar_error? }: a calendar failure leaves calendar hours null, never blocks the logged data.
+// { rows, logging_since, calendar_error? }: lifting, runs and meditation count as 0 (not done) only
+// from the first day that activity was ever logged; before that they are null (unknown).
+// a calendar failure leaves calendar hours null, never blocks the logged data.
 function dailyTable(rg) {
   const days = daysIn(rg);
   const row = {};
   days.forEach(d => {
-    row[d] = { date: d, sleep_h: null, bed_h: null, wake_h: null, lift_volume: 0, lift_sets: 0, run_km: 0,
-      med_min: 0, med_focus: null, weight_kg: null };
+    row[d] = { date: d, sleep_h: null, bed_h: null, wake_h: null, lift_volume: null, lift_sets: null, run_km: null,
+      med_min: null, med_focus: null, weight_kg: null };
     TIER_NAMES.forEach(t => { row[d][t + '_h'] = null; });
     row[d].logged_h = null;
   });
+  const since = {};
+  const activity = (table, metrics) => {   // zeroes the metrics from the first log on; returns the rows
+    const all = readRows(table);
+    const first = since[table] = all.map(r => r.date).filter(Boolean).sort()[0] || null;
+    if (first) days.forEach(d => { if (d >= first) metrics.forEach(m => { row[d][m] = 0; }); });
+    return all;
+  };
   readRows('Sleep', rg.from).forEach(r => {
     if (!row[r.date]) return;
     const bed = clockH(r.bed);
     Object.assign(row[r.date], { sleep_h: r.hours, bed_h: r2(bed < 12 ? bed + 24 : bed), wake_h: r2(clockH(r.wake)) });
   });
-  readRows('Workout', rg.from).forEach(r => {
+  activity('Workout', ['lift_volume', 'lift_sets']).forEach(r => {
     if (!row[r.date]) return;
     row[r.date].lift_volume = r2(row[r.date].lift_volume + (r.volume || 0));
     row[r.date].lift_sets += r.sets || 0;
   });
-  readRows('Run', rg.from).forEach(r => { if (row[r.date]) row[r.date].run_km = r2(row[r.date].run_km + r.km); });
+  activity('Run', ['run_km']).forEach(r => { if (row[r.date]) row[r.date].run_km = r2(row[r.date].run_km + r.km); });
   const focus = {};
-  readRows('Meditation', rg.from).forEach(r => {
+  activity('Meditation', ['med_min']).forEach(r => {
     if (!row[r.date]) return;
     row[r.date].med_min += r.minutes || 0;
     if (r.rating) (focus[r.date] = focus[r.date] || []).push(r.rating);
@@ -123,7 +132,7 @@ function dailyTable(rg) {
     x[b.tier + '_h'] = r2(x[b.tier + '_h'] + b.hours);
     x.logged_h = r2(x.logged_h + b.hours);
   });
-  return { rows: days.map(d => row[d]), calendar_error: calendarError };
+  return { rows: days.map(d => row[d]), logging_since: since, calendar_error: calendarError };
 }
 
 // Per metric: n days with a value, mean, min, max (bed/wake mean also as a clock time).
@@ -175,10 +184,10 @@ function analystTools() {
   return {
     daily_table: {
       description: 'One row per day with every metric, plus a summary (n, mean, min, max) of each metric over the range. Metrics: ' + JSON.stringify(METRICS)
-        + '. null = not logged. Calendar hours are null on days with no calendar blocks.',
+        + '. null = unknown (not logged). logging_since = first day each activity was ever logged: lifting, runs and meditation are null before it. Calendar hours are null on days with no calendar blocks.',
       parameters: { type: 'object', properties: dates },
       run: a => { const rg = range(a.from, a.to); const t = dailyTable(rg);
-        return { from: rg.from, to: rg.to, calendar_error: t.calendar_error, summary: summaryOf(t.rows), rows: t.rows }; },
+        return { from: rg.from, to: rg.to, calendar_error: t.calendar_error, logging_since: t.logging_since, summary: summaryOf(t.rows), rows: t.rows }; },
     },
     correlate: {
       description: 'Pearson correlation between metric x on a day and metric y lag_days later (lag 1 = next day). Returns r and n (pairs).',
