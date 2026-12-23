@@ -183,6 +183,7 @@ function makeWorld(nowStr, props) {
     Session: { getScriptTimeZone: () => 'Asia/Kolkata' },
     LockService: { getScriptLock: () => ({ tryLock: () => true, releaseLock() {} }) },
     ScriptApp: {
+      AuthMode: { FULL: 'FULL' }, requireAllScopes: () => { w.scopesAsked = true; },
       getProjectTriggers: () => w.triggers.map(t => ({ getHandlerFunction: () => t.fn, _t: t })),
       deleteTrigger: x => { w.triggers = w.triggers.filter(t => t !== x._t); },
       newTrigger: fn => ({ timeBased: () => ({ everyMinutes: n => ({ create: () => { w.triggers.push({ fn: fn, every: n }); } }) }) }),
@@ -677,6 +678,28 @@ scenario('daily_table: merges sheets and calendar; plans skipped; blocks split a
   eq(d('2026-12-01').flow_h, null, 'no calendar that day = null');
   eq(d('2026-12-07').sleep_h, null, 'no sleep logged = null'); eq(d('2026-12-07').run_km, 0, 'no run = 0');
   eq(d('2026-12-01').bed_h, 23, 'bed hour');
+});
+
+scenario('calendar access denied: sleep data, averages and correlations still work', () => {
+  const w = aiWorld();
+  w.ctx.CalendarApp.getCalendarById = w.ctx.CalendarApp.getCalendarsByName = () => { throw new Error('no calendar permission'); };
+  const rg = { from: '2026-12-01', to: '2026-12-07' };
+  const t = w.ctx.runTool('daily_table', rg);
+  eq(t.calendar_error, 'no calendar permission', 'calendar error reported');
+  eq(t.summary.sleep_h.n, 6, 'nights'); eq(t.summary.sleep_h.mean, 6.5, 'mean sleep');
+  eq(t.summary.bed_h.mean_clock, '23:00', 'mean bedtime'); eq(t.summary.flow_h, undefined, 'flow summary');
+  eq(t.rows[0].flow_h, null, 'flow unknown, not 0');
+  const c = w.ctx.runTool('correlate', Object.assign({ x: 'sleep_h', y: 'sleep_h' }, rg));
+  eq(c.n, 6, 'pairs'); eq(c.r, 1, 'r');
+  eq(w.ctx.runTool('compare_groups', Object.assign({ metric: 'sleep_h', split_by: 'sleep_h', threshold: 7 }, rg)).below.n, 3, 'groups');
+  w.aiReplies.push(say('ok')); w.say('/ask sleep?');
+  ok(/"sleep_h":5/.test(w.aiCalls[0].body.messages[1].content), 'sleep data not sent with the question');
+});
+
+scenario('average bedtime works across midnight', () => {
+  const w = lifeWorld('2026-12-08 10:00');
+  [['2026-12-01', '23:00'], ['2026-12-02', '02:00']].forEach(p => w.ctx.addRow('Sleep', { date: p[0], bed: p[1], wake: '07:00', hours: 6 }));
+  eq(w.ctx.runTool('daily_table', {}).summary.bed_h.mean_clock, '00:30', 'mean of 23:00 and 02:00');
 });
 
 scenario('correlate and compare_groups: code computes r, n and group means', () => {

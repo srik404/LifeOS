@@ -12,7 +12,7 @@ const TIER_BY_CODE = { F: 'flow', S: 'shallow', X: 'fixed', T: 'timepass', D: 'd
 const TIER_NAMES = ['flow', 'shallow', 'fixed', 'timepass', 'drainer', 'brainkiller', 'recovery', 'training'];
 
 const METRICS = {
-  sleep_h: 'hours slept, night ending that morning', bed_h: 'bedtime as clock hour (00:30 = 24.5)',
+  sleep_h: 'hours slept, night ending that morning', bed_h: 'bedtime of the night ending that morning, as clock hour (00:30 = 24.5); the bedtime after a day\'s wake_h is bed_h at lag 1',
   wake_h: 'wake time as clock hour', lift_volume: 'kg x reps x sets total (0 = none logged)',
   lift_sets: 'sets logged', run_km: 'km run (0 = none logged)', med_min: 'meditation minutes (0 = none logged)',
   med_focus: 'mean meditation focus 1-5', weight_kg: 'body weight',
@@ -82,6 +82,7 @@ function calendarBlocks(rg) {
   return out.sort((a, b) => (a.date + a.start < b.date + b.start ? -1 : 1));
 }
 
+// { rows, calendar_error? }: a calendar failure leaves calendar hours null, never blocks the logged data.
 function dailyTable(rg) {
   const days = daysIn(rg);
   const row = {};
@@ -110,15 +111,35 @@ function dailyTable(rg) {
   });
   Object.keys(focus).forEach(d => { row[d].med_focus = r2(focus[d].reduce((a, b) => a + b, 0) / focus[d].length); });
   readRows('Weight', rg.from).forEach(r => { if (row[r.date]) row[r.date].weight_kg = r.kg; });
-  const blocks = calendarBlocks(rg) || [];
-  blocks.forEach(b => {
+  let blocks = null, calendarError;
+  try {
+    blocks = calendarBlocks(rg);
+    if (!blocks) calendarError = 'Time Log calendar not found';
+  } catch (e) { calendarError = String(e.message || e); }
+  (blocks || []).forEach(b => {
     const x = row[b.date];
     if (!x) return;
     if (x.logged_h === null) { TIER_NAMES.forEach(t => { x[t + '_h'] = 0; }); x.logged_h = 0; }
     x[b.tier + '_h'] = r2(x[b.tier + '_h'] + b.hours);
     x.logged_h = r2(x.logged_h + b.hours);
   });
-  return days.map(d => row[d]);
+  return { rows: days.map(d => row[d]), calendar_error: calendarError };
+}
+
+// Per metric: n days with a value, mean, min, max (bed/wake mean also as a clock time).
+function summaryOf(rows) {
+  const out = {};
+  Object.keys(METRICS).forEach(m => {
+    const xs = rows.map(r => r[m]).filter(v => v !== null);
+    if (!xs.length) return;
+    const avg = mean(xs);
+    out[m] = { n: xs.length, mean: r2(avg), min: Math.min.apply(null, xs), max: Math.max.apply(null, xs) };
+    if (m === 'bed_h' || m === 'wake_h') {
+      const min = Math.round(avg * 60) % 1440;
+      out[m].mean_clock = ('0' + Math.floor(min / 60)).slice(-2) + ':' + ('0' + min % 60).slice(-2);
+    }
+  });
+  return out;
 }
 
 // Pairs (x on day d, y on day d + lag) where both are known.
@@ -153,10 +174,11 @@ function analystTools() {
   };
   return {
     daily_table: {
-      description: 'One row per day with every metric. Metrics: ' + JSON.stringify(METRICS)
+      description: 'One row per day with every metric, plus a summary (n, mean, min, max) of each metric over the range. Metrics: ' + JSON.stringify(METRICS)
         + '. null = not logged. Calendar hours are null on days with no calendar blocks.',
       parameters: { type: 'object', properties: dates },
-      run: a => { const rg = range(a.from, a.to); return { from: rg.from, to: rg.to, rows: dailyTable(rg) }; },
+      run: a => { const rg = range(a.from, a.to); const t = dailyTable(rg);
+        return { from: rg.from, to: rg.to, calendar_error: t.calendar_error, summary: summaryOf(t.rows), rows: t.rows }; },
     },
     correlate: {
       description: 'Pearson correlation between metric x on a day and metric y lag_days later (lag 1 = next day). Returns r and n (pairs).',
@@ -165,8 +187,8 @@ function analystTools() {
       run: a => {
         checkMetric(a.x); checkMetric(a.y);
         const lag = Math.max(0, Math.min(7, Number(a.lag_days) || 0)), rg = range(a.from, a.to);
-        const pairs = pairsOf(dailyTable(rg), a.x, a.y, lag), r = pearson(pairs);
-        return { x: a.x, y: a.y, lag_days: lag, from: rg.from, to: rg.to, n: pairs.length, r: r2(r),
+        const t = dailyTable(rg), pairs = pairsOf(t.rows, a.x, a.y, lag), r = pearson(pairs);
+        return { calendar_error: t.calendar_error, x: a.x, y: a.y, lag_days: lag, from: rg.from, to: rg.to, n: pairs.length, r: r2(r),
           note: pairs.length < 10 ? 'small sample: treat as a hint, not a finding' : '' };
       },
     },
@@ -178,10 +200,10 @@ function analystTools() {
       run: a => {
         checkMetric(a.metric); checkMetric(a.split_by);
         const lag = Math.max(0, Math.min(7, Number(a.lag_days) || 0)), rg = range(a.from, a.to), t = Number(a.threshold);
-        const pairs = pairsOf(dailyTable(rg), a.split_by, a.metric, lag);
+        const table = dailyTable(rg), pairs = pairsOf(table.rows, a.split_by, a.metric, lag);
         const lo = pairs.filter(p => p[0] < t).map(p => p[1]), hi = pairs.filter(p => p[0] >= t).map(p => p[1]);
         const mlo = mean(lo), mhi = mean(hi);
-        return { metric: a.metric, split_by: a.split_by, threshold: t, lag_days: lag, from: rg.from, to: rg.to,
+        return { calendar_error: table.calendar_error, metric: a.metric, split_by: a.split_by, threshold: t, lag_days: lag, from: rg.from, to: rg.to,
           below: { n: lo.length, mean: r2(mlo) }, at_or_above: { n: hi.length, mean: r2(mhi) },
           difference: mlo === null || mhi === null ? null : r2(mhi - mlo),
           note: Math.min(lo.length, hi.length) < 5 ? 'small group: treat as a hint, not a finding' : '' };

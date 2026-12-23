@@ -164,6 +164,7 @@ function onText(text) {
 // One run does everything: removes any webhook, finds your chat, creates the Sheet and
 // tabs, creates API_SECRET, installs the one trigger, sends a test message.
 function setup() {
+  ScriptApp.requireAllScopes(ScriptApp.AuthMode.FULL);   // re-opens Google's permission screen if a box was left unticked
   if (!prop('BOT_TOKEN')) return console.log('Add BOT_TOKEN (from BotFather) in Project Settings → Script properties, then run setup again.');
   tg('deleteWebhook', {});
   if (!prop('CHAT_ID')) {
@@ -188,6 +189,10 @@ function checkSetup() {
   console.log('Time zone: ' + tz() + ' (should be Asia/Kolkata)');
   console.log('Triggers: ' + (ScriptApp.getProjectTriggers().map(t => t.getHandlerFunction()).join(', ') || 'none')
     + ' (should be just: poll)');
+  let calendar;
+  try { calendar = timelogCal() ? 'found' : 'NOT FOUND in this Google account'; }
+  catch (e) { calendar = 'NO ACCESS: ' + (e.message || e); }
+  console.log('Time Log calendar: ' + calendar);
   console.log('Webhook: ' + JSON.stringify(tg('getWebhookInfo', {})) + ' (url should be empty)');
   console.log('Test: ' + JSON.stringify(say('✅ Test message from Life OS').ok));
 }
