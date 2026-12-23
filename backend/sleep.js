@@ -20,7 +20,7 @@ function parseSleep(text) {
   if (bed >= wake) bed -= DAY;                       // went to bed the evening before
   const hours = Math.round((wake - bed) / 36000) / 100;
   if (hours < 0.5 || hours > 16) return { error: hours + ' h does not look right. Check the times (am/pm?).' };
-  return { date: fmt(wake, 'yyyy-MM-dd'), bed: hhmm(bed), wake: hhmm(wake), hours: hours };
+  return { date: fmt(wake, 'yyyy-MM-dd'), bed: hhmm(bed), wake: hhmm(wake), hours: hours, bedMs: bed, wakeMs: wake };
 }
 
 const isSleepPair = text => { const p = parseSleep(text); return !!(p && !p.error); };
@@ -38,7 +38,43 @@ function logSleep(text, source) {
   const when = p.date === today() ? '' : ' (' + fmt(new Date(p.date + 'T12:00:00').getTime(), 'EEE d MMM') + ')';
   return '😴 Sleep ' + p.bed + ' → ' + p.wake + when + ' = ' + p.hours.toFixed(1) + ' h'
     + (inRange ? ' ✓' : '') + '  (target ' + st.sleepMin + '–' + st.sleepMax + ' h)'
-    + (replaced ? '\nReplaced the earlier entry for that night.' : '');
+    + (replaced ? '\nReplaced the earlier entry for that night.' : '')
+    + '\n' + syncSleepBlock(p);
+}
+
+// Copies the night to the Time Log calendar as one Recovery block (the calendar bot counts
+// Recovery blocks of 3 h+ as sleep). The Sheet stays the record: a calendar problem never loses a log.
+// This is the only calendar write in Life OS. It deletes an event only if this code created it:
+// its id is in SLEEP_EVENTS and it still carries SLEEP_MARK.
+const SLEEP_MARK = 'Life OS sleep';
+
+function syncSleepBlock(p) {
+  try {
+    const c = timelogCal();
+    if (!c) return '⚠️ Not added to the calendar: Time Log calendar not found.';
+    const ids = JSON.parse(prop('SLEEP_EVENTS') || '{}');   // wake date -> event id
+    const near = c.getEvents(new Date(p.bedMs - DAY), new Date(p.wakeMs + DAY));
+    const old = near.find(ev => ev.getId() === ids[p.date] && ev.getDescription() === SLEEP_MARK);
+    if (old) old.deleteEvent();
+    delete ids[p.date];
+    setProp('SLEEP_EVENTS', JSON.stringify(ids));
+    const clash = near.find(ev => ev !== old && !isPlanEvent(ev)
+      && ev.getStartTime().getTime() < p.wakeMs && ev.getEndTime().getTime() > p.bedMs);
+    if (clash) {
+      return '⚠️ Not added to the calendar: "' + clash.getTitle() + '" (' + hhmm(clash.getStartTime().getTime()) + '–'
+        + hhmm(clash.getEndTime().getTime()) + ') is already logged in those hours.';
+    }
+    const ev = c.createEvent('sleep', new Date(p.bedMs), new Date(p.wakeMs), { description: SLEEP_MARK });
+    ids[p.date] = ev.getId();
+    const keep = {};
+    Object.keys(ids).sort().slice(-14).forEach(d => { keep[d] = ids[d]; });   // only recent nights can be re-logged
+    setProp('SLEEP_EVENTS', JSON.stringify(keep));
+    ev.setColor('8');   // Graphite = Recovery
+    return '🗓 Added to the calendar.';
+  } catch (e) {
+    console.error(e);
+    return '⚠️ Sleep is saved, but not added to the calendar: ' + String(e.message || e).slice(0, 150);
+  }
 }
 
 // Morning ask, from runSchedule once a day. Skipped if tonight is already logged

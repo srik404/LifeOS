@@ -1,6 +1,6 @@
 /**
  * Life OS bot core: its own Telegram bot and its own Apps Script project, separate from
- * the Time Log calendar bot. It never writes to the calendar.
+ * the Time Log calendar bot. Its only calendar write is the sleep block (sleep.js).
  *
  * ONE trigger: poll() every CFG.pollMinutes. Each run:
  *   1. runs the schedule (morning sleep ask)

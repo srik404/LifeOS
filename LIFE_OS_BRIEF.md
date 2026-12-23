@@ -11,7 +11,7 @@ Two ways in, same data:
 - **Website** (main experience): 3D interactive, noir/tactical "agent's war room" feel.
 - **Telegram bot** (quick logging on the go): a **separate Life OS bot**, not the time-log bot.
 
-**Two separate systems (decided 2026-12-13).** The Time Log calendar bot has its own purpose and stays exactly as it is, in its own Apps Script project with its own Telegram bot. Life OS is a second Apps Script project with a second Telegram bot. Life OS may **read** the Time Log calendar (same Google account) for productivity data, but never writes to it, and never changes the calendar bot's code.
+**Two separate systems (decided 2026-12-13).** The Time Log calendar bot has its own purpose and stays exactly as it is, in its own Apps Script project with its own Telegram bot. Life OS is a second Apps Script project with a second Telegram bot. Life OS may **read** the Time Log calendar (same Google account) for productivity data. Its only write there (decided 2026-12-23) is one Recovery block per night of sleep logged in Life OS; it deletes only blocks it created. It never changes the calendar bot's code.
 
 Single user only. No sign-up, no multi-tenant design.
 
@@ -112,7 +112,7 @@ No hard-coded if-else evaluation. Split of work:
 - Tools (code, deterministic): `daily_table` (one row per day: sleep, training, run, meditation, weight, hours per calendar tier), `correlate` (Pearson r with n, optional day lag), `compare_groups` (mean of a metric on days split by another metric), `calendar_blocks` (tier, times and block titles), `get_rows`.
 - Loop: any OpenAI-compatible chat API with tool calling, from Apps Script only (Script Properties `AI_API_KEY`, `AI_MODEL`, optional `AI_BASE_URL`). Default: **Google Gemini free tier** (no extra spend; the owner's Claude Pro plan has no API access). At most 8 tool steps, then a short answer. Number check: numbers in the answer that appear in no tool result trigger one correction round; anything still untraceable is listed as unverified.
 - Uses: `/ask <question>` (bot), Ask page (web), Weekly Debrief (Sunday 21:00, also `/debrief`).
-- Privacy: the owner chose (2026-12-14) to let the AI see calendar block titles for more accurate analysis. Sent to the AI provider: logged numbers, dates, tiers, exercise names and block titles; no secrets. (Free tiers may use inputs to improve the provider's products.) The Time Log calendar is still read with a read-only scope: Life OS never writes to it.
+- Privacy: the owner chose (2026-12-14) to let the AI see calendar block titles for more accurate analysis. Sent to the AI provider: logged numbers, dates, tiers, exercise names and block titles; no secrets. (Free tiers may use inputs to improve the provider's products.) Life OS has the full calendar scope because Google offers no narrower one for adding sleep blocks; the analyst itself only reads.
 - Tone: neutral, patterns not guilt; small samples are called small; correlation is not cause.
 
 ### Game layer (later, AI-judged)

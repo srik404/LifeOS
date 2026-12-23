@@ -2,7 +2,7 @@
  * The analyst's tools. Code does every count and statistic here; the AI only decides
  * which tools to call and what the results mean. Results are plain JSON.
  *
- * The Time Log calendar is READ ONLY here (calendar.readonly scope in appsscript.json),
+ * This file only reads the Time Log calendar (the one write is syncSleepBlock in sleep.js).
  * The owner chose to let the analyst read block titles too (what the time was spent on).
  */
 
@@ -53,7 +53,14 @@ function timelogCal() {
   return c;
 }
 
+// Same rule as the calendar bot: Peacock, or default colour without a tier code, is a plan.
+function isPlanEvent(ev) {
+  const c = ev.getColor();
+  return c === '7' || (c === '' && !TIER_BY_CODE[ev.getDescription()]);
+}
+
 function tierOfEvent(ev) {
+  if (ev.getDescription() === SLEEP_MARK) return 'sleep';   // our own copy of a logged night: not Recovery time
   const c = ev.getColor();
   if (TIER_BY_COLOR[c]) return TIER_BY_COLOR[c];
   if (c === '') return TIER_BY_CODE[ev.getDescription()] || null;   // default colour: tier code in description
@@ -127,7 +134,7 @@ function dailyTable(rg) {
   } catch (e) { calendarError = String(e.message || e); }
   (blocks || []).forEach(b => {
     const x = row[b.date];
-    if (!x) return;
+    if (!x || b.tier === 'sleep') return;   // sleep hours come from the Sheet
     if (x.logged_h === null) { TIER_NAMES.forEach(t => { x[t + '_h'] = 0; }); x.logged_h = 0; }
     x[b.tier + '_h'] = r2(x[b.tier + '_h'] + b.hours);
     x.logged_h = r2(x.logged_h + b.hours);
@@ -219,7 +226,7 @@ function analystTools() {
       },
     },
     calendar_blocks: {
-      description: 'Calendar blocks (date, start, end, hours, tier, title), oldest first. Titles are the owner\'s short notes of what they did. Use for what-and-when questions, e.g. what came before Drainer blocks, or which activities fill Flow time.',
+      description: 'Calendar blocks (date, start, end, hours, tier, title), oldest first. Tier sleep = a night logged in Life OS. Titles are the owner\'s short notes of what they did. Use for what-and-when questions, e.g. what came before Drainer blocks, or which activities fill Flow time.',
       parameters: { type: 'object', properties: dates },
       run: a => {
         const rg = range(a.from, a.to), b = calendarBlocks(rg);

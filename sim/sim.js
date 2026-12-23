@@ -494,9 +494,9 @@ scenario('Life OS bot: /ping, /help, unknown text all get a reply; other chats a
   eq(w.rows('Weight').length, 0, 'logged a stranger\'s message');
 });
 
-scenario('Life OS never touches the calendar', () => {
+scenario('sleep is the only Life OS log that touches the calendar', () => {
   const w = lifeWorld('2026-12-10 07:30');
-  ['/sleep 23:40 6:50', '/lift bench 60x8x3', '/run 5 30', '/med 10', '/weight 70', '23:00 6:00'].forEach(w.say);
+  ['/lift bench 60x8x3', '/run 5 30', '/med 10', '/weight 70'].forEach(w.say);
   eq(w.events.length, 0, 'calendar events created');
   ok(w.run('typeof cal') === 'undefined', 'calendar code loaded');
 });
@@ -682,6 +682,42 @@ scenario('daily_table: merges sheets and calendar; plans skipped; blocks split a
   eq(t.summary.lift_volume.n, 5, 'average covers only days since the first lift'); eq(t.summary.lift_volume.mean, 528, 'average lift');
   eq(w.ctx.runTool('daily_table', { from: '2026-12-05', to: '2026-12-07' }).rows[0].lift_volume, 0, 'first lift before the range = not done');
   eq(d('2026-12-01').bed_h, 23, 'bed hour');
+});
+
+scenario('logging sleep adds one Recovery block; re-logging replaces it; nothing else is touched', () => {
+  const w = lifeWorld('2026-12-08 10:00');
+  w.addEvent('dinner', '2026-12-07 21:00', '2026-12-07 22:00', '10');
+  w.addEvent('sleep', '2026-12-07 23:00', '2026-12-08 05:00', '7');                       // a plan
+  w.addEvent('md revision', '2026-12-08 08:00', '2026-12-08 09:00', '3');
+  const others = () => JSON.stringify(w.live().filter(e => e.desc !== 'Life OS sleep'));
+  const mine = () => w.live().filter(e => e.desc === 'Life OS sleep');
+  const before = others();
+  ok(/Added to the calendar/.test(w.say('23:40 6:50')), 'no confirmation');
+  eq(mine().length, 1, 'blocks'); eq(mine()[0].color, '8', 'colour');
+  eq(mine()[0].s, at('2026-12-07 23:40'), 'start'); eq(mine()[0].e, at('2026-12-08 06:50'), 'end');
+  w.say('00:30 7:00');
+  eq(mine().length, 1, 'one block per night'); eq(mine()[0].s, at('2026-12-08 00:30'), 'corrected start');
+  eq(others(), before, 'other events changed');
+  const t = w.ctx.runTool('daily_table', { from: '2026-12-08', to: '2026-12-08' });
+  eq(t.rows[0].sleep_h, 6.5, 'sleep from the Sheet, once'); eq(t.rows[0].recovery_h, 0, 'sleep counted as Recovery');
+  eq(t.rows[0].logged_h, 1, 'logged hours');
+});
+
+scenario('sleep block: skipped on a clash, edited or removed blocks left alone, calendar failure keeps the log', () => {
+  const w = lifeWorld('2026-12-08 10:00');
+  const film = w.addEvent('film', '2026-12-07 23:00', '2026-12-08 00:00', '5');
+  ok(/"film" \(23:00–00:00\) is already logged/.test(w.say('23:40 6:50')), 'clash not reported');
+  eq(w.live().length, 1, 'block added over a logged one'); eq(w.rows('Sleep').length, 1, 'log lost on clash');
+  film.deleted = true;
+  w.say('23:40 6:50');
+  w.live()[0].desc = 'my own note';                                                        // the owner took it over
+  ok(/already logged/.test(w.say('23:50 6:50')), 'edited block ignored');
+  eq(w.live().length, 1, 'edited block deleted');
+  w.live()[0].deleted = true;                                                              // deleted by hand
+  ok(/Added/.test(w.say('23:50 6:50')), 'hand-deleted block blocks a new one'); eq(w.live().length, 1, 'blocks');
+  w.ctx.CalendarApp.getCalendarById = w.ctx.CalendarApp.getCalendarsByName = () => { throw new Error('no permission'); };
+  ok(/Sleep is saved, but not added to the calendar: no permission/.test(w.say('22:50 6:50')), 'failure not reported');
+  eq(w.rows('Sleep')[0].bed, '22:50', 'log lost on calendar failure');
 });
 
 scenario('calendar access denied: sleep data, averages and correlations still work', () => {
